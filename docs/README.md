@@ -40,6 +40,7 @@ depends on. After that, read whatever subsystem you are working on.
 | 27 | [Personality, Relationship and the Prompt](27-personality-relationship-and-the-prompt.md) ✅ | What Milestone 9 built: traits and their brakes, the relationship, and the prompt the model receives |
 | 28 | [Avatar MVP](28-avatar-mvp.md) ✅ | What Milestone 10 built: a VRM avatar that reacts only to emotional state |
 | 29 | [Capability Assessment and Backlog](29-backlog.md) | Where HEDWIG stands against the vision, and the story backlog work is picked from |
+| 30 | [Phase 8: Hardening](30-hardening.md) | The plan for installable, bounded, measured and documented: HRD-01 … HRD-08 and the decisions they need |
 
 ## Document conventions
 

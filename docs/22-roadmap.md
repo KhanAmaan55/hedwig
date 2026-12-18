@@ -278,6 +278,10 @@ exposes user data yet and the token design should land with the first one that d
 
 **Goal:** something that can be relied on for years.
 
+**Planned in [30](30-hardening.md)** (2026-12-18) as stories HRD-01 … HRD-08. Backup, restore and
+`hedwig doctor` were already delivered by SEC-03; SQLCipher stays deferred to its trigger
+([21](21-security-privacy-ethics.md) §5).
+
 | Deliverable | Notes |
 |---|---|
 | Full eval suite in nightly CI with baselines | [20](20-testing-strategy.md) §7 |
