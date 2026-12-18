@@ -335,7 +335,7 @@ else.
 | Nodes, now doing what §3.1 of [07](07-brain-langgraph-workflow.md) always said | `brain/nodes.py` |
 | Candidate builder and subscriber | `memory/turn_capture.py` |
 | Retrieval access logging | `memory/recaller.py` |
-| Schema | `migrations/0005_working_set.sql` |
+| Schema | `src/hedwig/migrations/0005_working_set.sql` |
 | Tests | `tests/unit/test_sessions.py`, `tests/unit/test_brain_context.py`, `tests/unit/test_turn_capture.py`, `tests/integration/test_turn_memory_loop.py` |
 
 537 tests pass; `ruff`, `mypy --strict` and the three `import-linter` contracts are clean.

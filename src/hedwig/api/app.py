@@ -19,6 +19,7 @@ from hedwig.api.errors import install_error_handlers
 from hedwig.api.middleware import CorrelationMiddleware
 from hedwig.api.routes import v1
 from hedwig.core.logging import fields, get_logger, setup_logging
+from hedwig.core.store import DatabaseCorruptError, MigrationError
 from hedwig.core.token import TokenFile
 from hedwig.wiring import Container, build_container
 
@@ -93,8 +94,15 @@ def create_app_from_env() -> FastAPI:
 
     This is the uvicorn factory target. It is also the only place logging is configured
     for a served process, so a `--reload` restart reconfigures cleanly.
+
+    A start the database gate refuses (HRD-01) ends the process with the gate's own words and
+    exit status 1, not a traceback: the person reading it, or the service log, needs the
+    remedy, not the call stack.
     """
-    container = build_container()
+    try:
+        container = build_container()
+    except (DatabaseCorruptError, MigrationError) as error:
+        raise SystemExit(f"HEDWIG did not start. {error.message}") from None
     container.config.ensure_directories()
     setup_logging(container.config.logging, container.config.runtime)
     return create_app(container)

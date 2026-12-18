@@ -371,6 +371,11 @@ or Electron — so there is no second consumer to keep in sync, and putting the 
 for one-off overrides (`HEDWIG_LLM__CONVERSATIONAL=… uv run hedwig serve`); `uv run hedwig
 config` shows the effective value of every key.
 
+**An installed copy** (`uv tool install`, not a checkout) has no `config/` folder: it reads its
+machine-local file from `~/.hedwig/hedwig.local.toml` and reads no `.env` (HRD-01). The
+checked-in `config/hedwig.toml` only restates the defaults in code, and a test keeps the two
+equal, so an installed copy without it behaves the same.
+
 **The test suite reads neither `hedwig.local.toml` nor `.env`** (`USE_LOCAL_SOURCES`, switched
 off in `tests/conftest.py`), for the same reason it strips `HEDWIG_*` variables: a developer's
 machine must not change test outcomes. Before this, creating a local file that named another
@@ -445,9 +450,8 @@ hedwig/
 │   ├── emotion/  personality/  curiosity/  reflection/  goals/  ← Layer 3
 │   ├── brain/  scheduler/  sessions/                         ← Layer 2
 │   ├── api/  cli/                                            ← Layer 1
+│   ├── migrations/             ← numbered SQL, shipped inside the wheel (HRD-01)
 │   └── wiring.py               ← the ONLY place concrete types meet ports
-├── migrations/
-│   └── 0001_initial.sql …
 ├── electron/                   ← desktop shell: window + backend lifetime only (ADR-0015)
 │   ├── main.ts  preload.ts  tsconfig.json
 ├── frontend/                   ← React app, independent build

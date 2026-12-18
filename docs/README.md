@@ -34,12 +34,13 @@ depends on. After that, read whatever subsystem you are working on.
 | 21 | [Security, Privacy and Ethics](21-security-privacy-ethics.md) | Threat model, trust tiers, honesty invariants, export and deletion |
 | 22 | [Development Roadmap](22-roadmap.md) | Eight phases with exit criteria |
 | 23 | [Challenged Assumptions and Open Questions](23-challenged-assumptions.md) | Where the README's premises are wrong or underspecified, and the tradeoff register |
-| 24 | [Decision Records](24-decision-records.md) | ADR-0001 … ADR-0025, the decisions the rest of the docs assume |
+| 24 | [Decision Records](24-decision-records.md) | ADR-0001 … ADR-0027, the decisions the rest of the docs assume |
 | 25 | [Core Infrastructure](25-core-infrastructure.md) ✅ | What Milestone 2 built: the seven platform services, their ports, and how they start |
 | 26 | [The Turn/Memory Loop](26-turn-memory-loop.md) ✅ | What Milestone 6 built: observe → retrieve → inject → response context → store → persist |
 | 27 | [Personality, Relationship and the Prompt](27-personality-relationship-and-the-prompt.md) ✅ | What Milestone 9 built: traits and their brakes, the relationship, and the prompt the model receives |
 | 28 | [Avatar MVP](28-avatar-mvp.md) ✅ | What Milestone 10 built: a VRM avatar that reacts only to emotional state |
 | 29 | [Capability Assessment and Backlog](29-backlog.md) | Where HEDWIG stands against the vision, and the story backlog work is picked from |
+| 30 | [Phase 8: Hardening](30-hardening.md) | The plan for installable, bounded, measured and documented: HRD-01 … HRD-08 and the decisions they need |
 
 ## Document conventions
 
@@ -70,7 +71,7 @@ of what exists in code. Update it as each milestone lands.
 | Platform: config, clock, ids, logging, correlation, errors | **Implemented** (M1) | `src/hedwig/core/` |
 | Event bus, config manager, plugin loader, state, registry, scheduler, file storage | **Implemented** (M2) | `src/hedwig/core/`, [25](25-core-infrastructure.md) |
 | Composition root / DI | **Implemented** (M1) | `src/hedwig/wiring.py` |
-| Database, migrations, schema | **Implemented** (M2, M5, M6) | `src/hedwig/core/store/`, `migrations/` |
+| Database, migrations, schema | **Implemented** (M2, M5, M6) | `src/hedwig/core/store/`, `src/hedwig/migrations/` |
 | Language model gateway: tiering, streaming, structured output, metrics | **Implemented** (M3) | `src/hedwig/llm/` |
 | Brain: graph, nodes, routing, planner, caps | **Implemented** (M4) | `src/hedwig/brain/` |
 | Memory: episodic, semantic, importance, decay, forgetting | **Implemented** (M5) | `src/hedwig/memory/` |
@@ -80,6 +81,8 @@ of what exists in code. Update it as each milestone lands.
 | Voice as the reply streams (sentence by sentence); push-to-talk | **Implemented** (VOI-04, [15](15-avatar-controller.md) §14) | `frontend/src/voice/` |
 | Live channel: idempotent sends, pushed mind state, model warm-up | **Implemented** (FND-06, EMO-02, G12, [16](16-api-structure.md) §13.1, [14](14-language-model-gateway.md) §15) | `src/hedwig/api/routes/stream.py`, `src/hedwig/brain/graph.py` |
 | Nightly checked backups, offline restore, `hedwig doctor` | **Implemented** (SEC-03, [05](05-data-model-and-database.md) §7) | `src/hedwig/core/store/backups.py`, `src/hedwig/doctor.py` |
+| Install from the wheel; the startup gate (refuse a damaged or newer database, then migrate); `hedwig --version` | **Implemented** (HRD-01, [05](05-data-model-and-database.md) §6, [30](30-hardening.md) §4) | `src/hedwig/core/store/startup.py`, `src/hedwig/migrations/`, `scripts/check_install.py` |
+| Bounded growth: a retention policy for every table, a nightly retention job, owner hooks | **Implemented** (HRD-03, [05](05-data-model-and-database.md) §7, [ADR-0027](adr/0027-every-table-declares-its-retention.md)) | `src/hedwig/core/store/retention.py` |
 | Project memory: goals with a journal; finished projects recalled when named | **Implemented** (MEM-06, [08](08-state-management.md) §13, [ADR-0025](adr/0025-projects-are-goals-with-a-journal.md)) | `src/hedwig/goals/`, Goals tab *Journal* |
 | Local documents: notes recalled with the file named, secrets skipped | **Implemented** (KNW-01, [13](13-knowledge-and-tools.md) §14) | `src/hedwig/knowledge/documents.py`, Data tab *Your documents* |
 | PDF and Word documents, cited by page or heading | **Implemented** (KNW-04, [13](13-knowledge-and-tools.md) §15) | `src/hedwig/knowledge/formats.py` |

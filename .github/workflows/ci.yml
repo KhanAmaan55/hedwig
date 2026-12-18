@@ -69,6 +69,22 @@ jobs:
       - name: Build
         run: npm run build
 
+  install:
+    name: Fresh install
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      # The one-command install a user gets (HRD-01, docs/30 §4): build the wheel, install it
+      # outside the checkout with a throwaway home and data folder, start it, and check the
+      # schema it created. Standard library only, so no project environment is needed.
+      - name: Build, install and start
+        run: uv run --no-project --python 3.12 python scripts/check_install.py
+
   architecture:
     name: Architecture rules
     runs-on: ubuntu-latest

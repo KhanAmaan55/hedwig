@@ -1,6 +1,6 @@
 # 29 — Capability Assessment and Story Backlog
 
-**Status:** Living document · **Last assessed:** 2026-11-23 · **Depends on:** [01](01-vision-and-scope.md), [22](22-roadmap.md)
+**Status:** Living document · **Last assessed:** 2026-12-18 · **Depends on:** [01](01-vision-and-scope.md), [22](22-roadmap.md)
 
 ---
 
@@ -90,7 +90,7 @@ the repository, ahead of any new cognitive capability.
 | 8 | Avatar: speaking / thinking / attention states | **COMPLETE** | Thinking from `Brain.busy` and the pane; speaking from the voice (AVA-01, docs/15 §13) |
 | 8 | Avatar: lip sync | **PARTIAL** | Openness from the voice's loudness (AVA-02), shape from the words' vowels (AVA-03); no phoneme timing (Piper exposes none) |
 | 8 | Avatar: mind state over WebSocket | **COMPLETE** (EMO-02) | `mind.update` pushed on change, woken by turn activity; polling only as fallback |
-| 9 | Voice: TTS, ASR, streaming, interruption | **PARTIAL** | Local Piper TTS (VOI-01), local faster-whisper ASR (VOI-02), Stop mid-reply (VOI-03); speech is not streamed sentence by sentence yet |
+| 9 | Voice: TTS, ASR, streaming, interruption | **COMPLETE** | Local Piper TTS (VOI-01), local faster-whisper ASR (VOI-02), Stop mid-reply (VOI-03), each sentence spoken as the reply streams and push-to-talk (VOI-04) |
 | 10 | Reflection (T1–T4) | **COMPLETE** | T1 per conversation (REF-01), T2 nightly (REF-02, PER-02 drift stage), T3 weekly review and T4 monthly identity report (REF-03) |
 | 11 | Goals | **PARTIAL** | Store, lifecycle, journal (MEM-06), in the prompt, from reflection, check-ins on open questions (INI-01); no retrieval boost |
 | 13 | Security: loopback bind, CORS, log redaction | **COMPLETE** | `api/app.py`, `core/logging.py` |
@@ -118,6 +118,8 @@ the repository, ahead of any new cognitive capability.
 | G14 | Event recovery runs once, inside `bus.start()`, before emotion, personality and relationship subscribe in their own `start()`. After a crash their missed events are never re-delivered: at-least-once silently does not cover them | Reliability bug (pre-existing) | Fixed by FND-07 |
 | G15 | The restatement rule dropped a recalled memory when *any* window message appeared in it, HEDWIG's own repeated replies included | Bug | Fixed with MEM-02 (`brain/context.py`) |
 | G13 | `VITE_HEDWIG_API` both moved the Vite proxy and was exposed to the page, so setting it bypassed the proxy (and the token it adds) | Config trap | Fixed with UX-02: the proxy also reads `HEDWIG_API_BASE_URL` |
+| G16 | `Database.integrity_check()` says HEDWIG refuses to start on a corrupt database, but nothing calls it at startup | Doc/code drift | Fixed by HRD-01 |
+| G17 | `MIGRATIONS_DIR` is found relative to the source checkout, so an installed wheel has no migrations and cannot create its database; a database newer than the code is not refused | Packaging bug | Fixed by HRD-01 |
 
 ---
 
@@ -587,12 +589,111 @@ is really gone, so that the data is mine.
 As the user, I want a checked backup every night, a tested way back, and one command that tells
 me whether everything HEDWIG needs is in place and what to do if not.
 
+### 4.14 Hardening (Phase 8)
+
+Designed in [30](30-hardening.md); each story's design, diagram and tradeoffs are there. The
+decisions D1–D4 ([30](30-hardening.md) §6) were taken by the user on 2026-12-18: live evals by
+hand as the release gate, keychain opt-in, old events deleted, no packaged desktop app yet.
+
+#### HRD-01 — Installable and upgradable from one command
+**Status:** Done (2026-12-18) · **P0** · **M** · **Depends on:** — · **Modules:** `core/store/startup.py`, `core/store/migrations.py`, `core/config.py`, `wiring.py`, `api/app.py`, `api/routes/health.py`, `doctor.py`, `cli`, CI, `migrations/` → `src/hedwig/migrations/`
+
+As the user, I want `uv tool install` on a clean machine to give me a HEDWIG that starts, and an
+upgrade that can never leave my database half-migrated or opened by older code.
+
+- Migrations ship inside the package (today an installed wheel has none: G17).
+- Startup gate: `quick_check` refuses a corrupt database and names the newest backup (G16); a
+  database newer than the code is refused; pending migrations run after a pre-migration copy.
+- `hedwig --version`; a CI job installs the built wheel outside the checkout and starts it; an
+  upgrade test from the previous release's schema.
+- **As built** ([30](30-hardening.md) §4): an installed copy reads its settings from
+  `~/.hedwig/hedwig.local.toml` and no `.env`; `/v1/health` reports `schema_version` at last;
+  upgrades tested from schemas 1, 9, 20 and 23. `test_startup_gate.py` (13 tests);
+  `scripts/check_install.py` in CI.
+
+#### HRD-02 — Runs as a service, and the app attaches to it
+**Status:** Planned (2026-12-18) · **P1** · **M** · **Depends on:** HRD-01 · **Modules:** `cli`, `doctor.py`, `electron/main.ts`
+
+As the user, I want HEDWIG running whenever I'm logged in, and the desktop app to use that
+backend rather than fight it for the port.
+
+- `hedwig install-service` / `uninstall-service`: launchd agent or systemd user unit, no root.
+- Electron asks `/v1/health` first and attaches; it spawns `hedwig serve` only if nothing answers.
+- The doctor reports the service.
+
+#### HRD-03 — Bounded growth: retention and nightly trimming
+**Status:** Done (2026-12-18) · **P0** · **L** · **Depends on:** — · **Modules:** `core/store/retention.py`, `core/bus/in_process.py`, `emotion/store.py`, `core/scheduler/scheduler.py`, `doctor.py`, wiring, `tests/architecture`, migration 0025 · [ADR-0027](adr/0027-every-table-declares-its-retention.md)
+
+As the user, I want a year of HEDWIG to stay under 1 GB without losing what matters.
+
+- A retention policy for every table (`KEEP`, `LIFECYCLE`, `PRUNE(days)`, owner `HOOK`), and an
+  architecture test that fails on a table without one.
+- The [05](05-data-model-and-database.md) §7 policies built; old events handled per decision D3.
+- `storage.compact` weekly, yielding between batches, sizes recorded and shown by the doctor.
+- **As built** ([30](30-hardening.md) §4): `storage.retention` runs nightly; owner hooks for the
+  bus (events, 90 days, open dead letters kept), emotion (timeline thinned, cited moods kept)
+  and the scheduler (runs, 90 days, newest and resume point kept); `llm_call` and the audits
+  kept whole. `test_retention.py` (8) and an architecture test.
+
+#### HRD-04 — One simulated year
+**Status:** Planned (2026-12-18) · **P1** · **L** · **Depends on:** HRD-03 · **Modules:** `tests/soak/`, `doctor.py`
+
+As the developer, I want proof that a year of use keeps HEDWIG small, accurate and in character.
+
+- 20 turns a day for 365 days through the real system on `FakeClock` and recorded replies,
+  asserting the Phase-8 exit criteria ([22](22-roadmap.md) §3), backup → corrupt → restore
+  included.
+- `hedwig doctor --report` appends a daily line locally, for the real 30-day install.
+
+#### HRD-05 — Evals with baselines, every night
+**Status:** Planned (2026-12-18) · **P1** · **L** · **Depends on:** HRD-04 (the soak runs nightly too) · **Modules:** `tests/evals/`, `scripts/evals.py`, `.github/workflows/nightly.yml`
+
+As the developer, I want a regression in recall, honesty or injection resistance to fail a run
+the night it lands, measured against recorded baselines.
+
+- `baselines.json` with the [20](20-testing-strategy.md) §7 gates.
+- Recorded evals and the soak nightly on GitHub; live-model evals through one runner, where
+  decision D1 says.
+- New: a 60-document injection corpus (zero gate), offline (INV-7), merge precision, summary
+  fidelity.
+
+#### HRD-06 — The token in the OS keychain
+**Status:** Planned (2026-12-18), opt-in per D2 · **P2** · **M** · **Depends on:** — · **Modules:** `core/ports/secrets.py`, `core/token.py`, `api/auth.py`, `doctor.py`
+
+As the user, I want the API token held by my operating system's keychain when I choose it.
+
+- A `SecretStore` port with keychain and file adapters; `security.token_store` chooses;
+  switching migrates the token. Rotation still works without a restart.
+
+#### HRD-07 — Performance pass
+**Status:** Planned (2026-12-18) · **P2** · **M** · **Depends on:** HRD-04 · **Modules:** `scripts/bench.py`, [19](19-observability.md)
+
+As the user, I want replies to start within two seconds on my machine, a year in.
+
+- Measure on a year-scale database against the [01](01-vision-and-scope.md) §6 and
+  [17](17-backend-architecture.md) §7 targets; record results; each miss becomes its own story.
+
+#### HRD-08 — Documents match the code
+**Status:** Planned (2026-12-18) · **P1** · **M** · **Depends on:** the other HRD stories · **Modules:** `tests/architecture/test_docs.py`, `docs/`
+
+As a future maintainer, I want the documents to be true, and a test that says when they stop
+being true.
+
+- Links and `file:line` references resolve, status headers present, ADR index complete, every
+  module in the README's status table; then a human pass over every document.
+
 ---
 
 ## 5. Next up
 
-Every story in §4 is done, except COG-03 (deferred: there is no side-effecting tool to approve).
-What the product still lacks, highest value first — each a story to write before building:
+**Phase 8, hardening** ([30](30-hardening.md)). Build order: ~~HRD-01~~ (done 2026-12-18) →
+~~HRD-03~~ (done 2026-12-18) → **HRD-04** → HRD-05 → HRD-02 → HRD-07 → HRD-06 → HRD-08. Decisions D1–D4 taken
+([30](30-hardening.md) §6).
+
+### Before Phase 8
+
+Every story in §4.1–§4.13 is done, except COG-03 (deferred: there is no side-effecting tool to
+approve). What the product lacked, highest value first:
 
 1. ~~**Reflection T3/T4**~~ — done as REF-03 (2026-11-24); entity resolution deferred.
 2. ~~**Proactive curiosity and goal check-ins over the live channel**~~ — done as INI-01
@@ -965,4 +1066,57 @@ all held up and all are fixed, each with a test that fails without it:
   arriving after HEDWIG opened another is ignored; the hashed bytes are the parsed bytes; a blank
   line before a `#` line no longer defeats the heading guard; an accept still being applied is
   not yet counted; and a report test across a Kolkata month boundary.
+
+### 2026-12-18 — Session 3: Phase 8 planned
+
+PR 2 merged into `main` (`c99f251`). Surveyed the code against the roadmap's Phase 8 and wrote
+the design, [30](30-hardening.md), with eight stories (§4.14). Backup, restore and the doctor
+were already done (SEC-03). Two real problems found: an installed wheel has no migrations (G17)
+and the startup integrity check is never called (G16); both go into HRD-01. Four decisions are
+put to the user before the stories that need them: where live evals run (D1), keychain support
+(D2), deleting rather than archiving old events (D3), and how far desktop packaging goes (D4).
+Also fixed in passing: the voice row of §3.2, stale since VOI-04.
+
+The user took the recommended answer to each decision (live evals by hand, keychain opt-in, old
+events deleted, no packaged desktop app yet) and asked for HRD-01, which is built:
+
+- **The migrations live in `src/hedwig/migrations/`**, so the wheel carries its schema. The
+  fresh install check (`scripts/check_install.py`, a new CI job) builds the wheel, installs it
+  in a clean environment outside the checkout and starts it with no model.
+- **The startup gate** (`core/store/startup.py`): `quick_check`, refusing a damaged file and
+  naming the newest backup that passes its check; refusing a database from a newer HEDWIG,
+  untouched; then backup and migrate. A refused `hedwig serve` exits 1 with the remedy.
+- **Found on the way:** the configuration files had the migrations' flaw (an installed copy now
+  reads `~/.hedwig/hedwig.local.toml`), and `/v1/health` had never filled `schema_version`.
+- `hedwig version` / `--version` now print the build's schema and the database's. Running it
+  here showed the developer's own `~/.hedwig` database at schema 9, fifteen behind: the next
+  start backs it up and migrates it, the path the upgrade tests cover.
+
+The branch was pushed with both commits, and HRD-03 followed:
+
+- **Every table declares a retention policy** (`core/store/retention.py`, ADR-0027), checked by
+  an architecture test. Logs are pruned by the job; the bus, emotion and the scheduler trim their
+  own tables through hooks handed over at wiring time.
+- **Old events are deleted, not archived** (D3), with their delivery records; an event an open
+  dead letter holds stays. The mood timeline is thinned to real recorded states and never loses
+  one a reply cites. Each task keeps its newest run and its resume point.
+- **Found on the way:** `llm_call` stores no prompts, so docs/05's 7-day prompt rule had nothing
+  to act on, and the table must stay whole because metrics counts it; `memory_access` needed no
+  rollup, because counts already live on each memory.
+
+**Review of PR 3** (CodeRabbit, ten findings, all fixed with a test each that fails without the fix):
+
+- **A migration is now all or nothing.** `executescript` committed the runner's transaction
+  before running, so a failed file left half its statements applied. This was older than Phase 8
+  and affected every migration.
+- **An installed copy kept its database in `./~/.hedwig`**: the default data folder was not
+  expanded when no `hedwig.toml` set it. The install check now runs with no data folder set.
+- **The startup gate checks on a read-only connection first**, so a refused file keeps every
+  byte. A container that does not migrate still refuses a newer schema.
+- **`hedwig restore` works on the damaged file the gate refused** (it used to vacuum it first and
+  fail), moving it aside as `damaged-…`.
+- **Paths with `#` or `?` open the right file**: every SQLite URI is now percent-encoded.
+- **Retention:** a bus batch reads its own events by index (flat at about 2 ms whether 5,000 or
+  50,000 events are waiting; before, 1 ms rising to 7 ms); the scheduler keeps the run
+  `task_state` points at; the doctor judges by the last full pass, not a run that stopped early.
 

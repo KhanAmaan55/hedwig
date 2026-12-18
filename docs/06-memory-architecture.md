@@ -484,8 +484,8 @@ package.
 |---|---|
 | Shared value objects (`TrustTier`, `Provenance`, `MemoryKind`) | `core/types.py` |
 | `MemoryStore` / `RetrievalEngine` ports | `core/ports/memory.py` |
-| Schema — episode, belief, entity, lineage, access, tombstone, FTS5 | `migrations/0004_memory.sql` |
-| Conversation substrate — session, message, turn | `migrations/0003_conversation.sql` |
+| Schema — episode, belief, entity, lineage, access, tombstone, FTS5 | `src/hedwig/migrations/0004_memory.sql` |
+| Conversation substrate — session, message, turn | `src/hedwig/migrations/0003_conversation.sql` |
 | Importance, decay, reinforcement, forget rules (pure) | `memory/salience.py` |
 | Persistence | `memory/store.py` |
 | Hybrid retrieval | `memory/retrieval.py` |
@@ -596,7 +596,7 @@ Milestone 6 closed the loop: a finished turn now teaches memory something. Full 
 
 ## 15. Implementation record (Milestone 9) — social memory
 
-§3.3's relationship model is built (`memory/relationship.py`, `migrations/0009_relationship.sql`),
+§3.3's relationship model is built (`memory/relationship.py`, `src/hedwig/migrations/0009_relationship.sql`),
 owned by memory as docs/05 places it, and read by personality through `RelationshipReader`. Full
 design: [27](27-personality-relationship-and-the-prompt.md) §5.
 

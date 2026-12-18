@@ -41,6 +41,15 @@ PRAGMAS: tuple[tuple[str, str], ...] = (
 )
 
 
+def file_uri(path: Path, *, read_only: bool = False) -> str:
+    """The SQLite URI for a file, with the path percent-encoded.
+
+    `f"file:{path}"` breaks on a folder named with `#` or `?`: SQLite reads the rest as URI
+    syntax, opens a different file and drops `mode=ro`.
+    """
+    return path.resolve().as_uri() + ("?mode=ro" if read_only else "")
+
+
 class StorageError(HedwigError):
     """The database is unreachable, corrupt, or refused an operation."""
 
@@ -101,7 +110,7 @@ class Database:
             uri, use_uri = "file::memory:?cache=shared", True
         else:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            uri, use_uri = f"file:{self.path}{'?mode=ro' if self._read_only else ''}", True
+            uri, use_uri = file_uri(self.path, read_only=self._read_only), True
 
         try:
             connection = sqlite3.connect(
@@ -220,8 +229,24 @@ class Database:
     # -- maintenance -------------------------------------------------------
 
     def integrity_check(self) -> list[str]:
-        """Empty list means healthy. Anything else and HEDWIG refuses to start (docs/17 §3)."""
+        """Empty list means healthy. The full check: nightly, and in `hedwig doctor`.
+
+        At startup HEDWIG runs `quick_check` instead and refuses to start on a problem
+        (`core/store/startup.py`)."""
         problems = [row[0] for row in self.query("PRAGMA integrity_check")]
+        return [] if problems == ["ok"] else problems
+
+    def quick_check(self) -> list[str]:
+        """The startup check (HRD-01): `PRAGMA quick_check`, empty when healthy.
+
+        It skips the index-to-table comparison the full check makes, which is what keeps a start
+        fast on a large file. The full check runs nightly on every backup before it is kept.
+        """
+        try:
+            problems = [row[0] for row in self.query("PRAGMA quick_check")]
+        except (StorageError, sqlite3.Error) as exc:
+            # Not a database at all, or too damaged to run the check: the same verdict.
+            return [f"cannot be read: {exc}"]
         return [] if problems == ["ok"] else problems
 
     def foreign_key_check(self) -> list[sqlite3.Row]:

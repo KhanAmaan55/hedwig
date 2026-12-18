@@ -22,7 +22,7 @@ import asyncio
 import contextlib
 import json
 from collections.abc import Mapping, Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from hedwig.core.context import correlation_scope
@@ -48,6 +48,9 @@ from hedwig.core.store import Database
 logger = get_logger(__name__)
 
 DEFAULT_TICK_SECONDS = 5.0
+
+RUN_RETENTION = timedelta(days=90)
+"""How long finished runs are kept (HRD-03). Schedules read `task_state`, not this history."""
 
 
 class TaskAlreadyRunningError(ConflictError):
@@ -442,6 +445,33 @@ class AsyncTaskScheduler:
         if row is None or row["last_success_at"] is None:
             return None
         return datetime.fromisoformat(row["last_success_at"])
+
+    def trim(self, now: datetime, *, limit: int) -> int:
+        """The retention hook for run history (HRD-03): one batch, at most `limit` rows.
+
+        A finished run older than `RUN_RETENTION` goes, except each task's newest run, its
+        newest run with a resume point, and the run `task_state.last_run_id` points at: what
+        the scheduler reads back is never removed (when a task is due comes from
+        `task_state`). The last matters while a task runs after a long gap: its newest row is
+        then the running one, and the previous run is still `last_run_id`.
+        """
+        return self._database.execute(
+            """
+            DELETE FROM task_run WHERE id IN (
+                SELECT r.id FROM task_run r
+                WHERE r.queued_at < ?
+                  AND r.status NOT IN ('queued', 'running')
+                  AND r.id <> (SELECT n.id FROM task_run n WHERE n.task_name = r.task_name
+                               ORDER BY n.queued_at DESC LIMIT 1)
+                  AND r.id IS NOT (SELECT c.id FROM task_run c WHERE c.task_name = r.task_name
+                                   AND c.cursor IS NOT NULL ORDER BY c.queued_at DESC LIMIT 1)
+                  AND r.id NOT IN (SELECT s.last_run_id FROM task_state s
+                                   WHERE s.last_run_id IS NOT NULL)
+                LIMIT ?
+            )
+            """,
+            ((now - RUN_RETENTION).isoformat(timespec="milliseconds"), limit),
+        )
 
     def _last_cursor(self, name: str) -> str | None:
         row = self._database.query_one(

@@ -339,7 +339,7 @@ Built as specified, with the full design, deviations and findings in
 
 * **All ten traits, the identity core, band rendering, the seven guardrails, the
   explicit-instruction fast path, and revert / reset / reset-all** — persisted in
-  `migrations/0008_personality.sql`, every decision recorded including refusals.
+  `src/hedwig/migrations/0008_personality.sql`, every decision recorded including refusals.
 * **Rendering gained leans** (§4 above), because bands alone made most drift invisible.
 * **§5.3's diagram is read precisely** where it was coarse: budgets clamp to what remains and
   reject only when nothing does; both windows are half-open. The half-open window fixed a real

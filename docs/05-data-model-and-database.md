@@ -682,10 +682,12 @@ CREATE TABLE schema_migration (
 
 Numbered forward-only SQL files plus a ~50-line runner. No framework.
 
-What exists today, each landing with the milestone that needed it:
+They live inside the package, `src/hedwig/migrations/`, so an installed wheel carries its
+schema (HRD-01). The first nine, each landing with the milestone that needed it (the folder
+holds the rest, one per story that changed the schema):
 
 ```
-migrations/
+src/hedwig/migrations/
 ├── 0001_platform.sql       ← M2: event outbox, state documents, task runs, blob metadata
 ├── 0002_llm.sql            ← M3: model registry, generation log
 ├── 0003_conversation.sql   ← M5: session, message, turn  (§5.1)
@@ -701,14 +703,43 @@ Rules:
 
 1. **Forward only.** No `down` scripts. Rollback is restore-from-backup, which is what
    actually happens in practice; maintaining untested down-migrations is theatre.
-2. **Each file is one transaction.** Checksum recorded; a modified applied migration is a
-   startup error.
+2. **Each file is one transaction**, with its version record: all of it or none of it. The
+   runner opens the transaction inside the script, because `executescript` commits any
+   transaction already open before it runs (until the review of PR 3 a failed file left its
+   earlier statements applied, and the next start failed on them). Checksum recorded; a
+   modified applied migration is a startup error.
 3. **Migrations run automatically at startup**, after an automatic pre-migration backup of
    `hedwig.db` to `backups/pre-<version>-<timestamp>.db`. Non-negotiable: the user's memory
    is at stake.
 4. **Data migrations that need the LLM** (e.g. re-summarising) are *jobs*, not migrations.
    Migrations only change shape; jobs change content, resumably.
 5. **Schema-lint test** asserts the conventions in §3 across the whole schema.
+6. **Never older code on a newer database** (HRD-01). A database with a migration this build
+   does not have was written by a newer HEDWIG; startup refuses it, untouched, and says to
+   install the newer version or restore a backup from before the upgrade.
+
+#### The startup gate (HRD-01)
+
+Every start runs `core/store/startup.py` before anything subscribes:
+
+```mermaid
+graph LR
+    O["open hedwig.db"] --> Q{"PRAGMA quick_check"}
+    Q -->|"damaged or not a database"| R1["refuse · name the newest backup that passes its check"]
+    Q -->|ok| N{"a migration this build lacks?"}
+    N -->|yes| R2["refuse · untouched"]
+    N -->|no| B["pre-migration backup, if anything is pending"] --> M["apply pending, one transaction each"] --> S["start"]
+```
+
+The two checks run on a read-only connection, before anything opens the file for writing: a
+writable connection sets WAL mode on open, which would rewrite the header of a file in the older
+journal mode (a restored backup is one). A refused file keeps every byte. A container built
+without migrating (`hedwig models`) still refuses a newer schema.
+
+`quick_check` rather than the full `integrity_check` keeps a start fast on a large file; the full
+check runs nightly on every backup before it is kept. A refused `hedwig serve` exits with status
+1 and the remedy as its last line, not a traceback. `hedwig version` (or `--version`) prints the
+build's schema and the database's, read-only; `/v1/health` reports `schema_version`.
 
 Why not Alembic: we have one linear history, one database, one developer's machine.
 Alembic's value is branching histories and autogeneration from an ORM — we have neither.
@@ -720,20 +751,34 @@ Trigger to adopt it: a second concurrent schema branch actually exists.
 
 Estimated at 20 turns/day of real use:
 
-| Table | Growth/year | Policy |
+| Table | Growth/year | Policy (as built, HRD-03) |
 |---|---|---|
 | `message`, `turn` | ~15 MB | Kept indefinitely (raw record is the fallback for re-derivation) |
-| `episode` | ~40 k rows, ~60 MB | Decay + forgetting keeps *active* set bounded (~10 k); tombstoned bodies move to `archive/` |
+| `episode` | ~40 k rows, ~60 MB | Decay + forgetting keeps the *active* set bounded (~10 k); tombstones make forgetting reversible |
 | `belief` | ~5 k rows | Merged and superseded aggressively by T2 |
-| `event` | ~500 k rows, ~300 MB | Archived to `archive/events-YYYY-MM.jsonl.gz` after 90 days |
-| `emotion_history` | ~100 k rows | Downsampled after 30 days to hourly means; after a year to daily |
-| `memory_access` | ~200 k rows | Aggregated into `access_count`/`last_accessed_at` after 30 days, rows dropped |
-| `working_set_log` | ~150 MB | Pruned after 90 days (explainability window) |
-| `llm_call` prompts | large | `prompt_ref` blobs only when tracing enabled; pruned after 7 days |
+| `event` | ~500 k rows, ~300 MB | **Deleted** after 90 days with its delivery records; an event an open dead letter holds stays until resolved. Not archived: decision D3, [ADR-0027](adr/0027-every-table-declares-its-retention.md) |
+| `emotion_history` | ~100 k rows | Thinned after 30 days to one *recorded* state per hour, after a year to one per day; a state a message cites is kept for good |
+| `appraisal` | ~100 k rows | Deleted after 30 days unless a kept state points at it |
+| `memory_access` | ~200 k rows | Deleted after 30 days; counts and last access already live on the memory |
+| `working_set_log` | ~150 MB | Deleted after 90 days (the *Why?* window) |
+| `task_run` | a few rows per job per night; to be measured by HRD-04 | Deleted after 90 days; each task keeps its newest run and its resume point |
+| `span` | one per stage and handler; to be measured by HRD-04 | Deleted after 30 days by `telemetry.prune_spans` (OBS-01) |
+| `llm_call` | a few rows per turn; to be measured by HRD-04 | Kept: `/v1/metrics` counters must never go down. No prompts are stored, so the planned 7-day prompt rule has nothing to act on |
 | `vec_memory` | 768 × 4 B × rows ≈ 120 MB | Follows episode/belief lifecycle |
 
-Target: **under 1 GB of hot database after a year of daily use.** A `db compact` job runs
-weekly (archive + incremental vacuum) and reports before/after sizes.
+Target: **under 1 GB of hot database after a year of daily use.** Every table declares one of
+four policies in `core/store/retention.py` (`keep`, `lifecycle`, `prune`, `owned`), and an
+architecture test fails on a table without one. The nightly `storage.retention` job runs the
+`prune` policies itself and calls each owner's hook (bus, emotion, scheduler) for the rest, in
+batches of 500, stopping when the user starts talking; then it runs `incremental_vacuum` and
+records rows removed and bytes before and after. `hedwig doctor` shows the last pass.
+
+```mermaid
+graph LR
+    J["storage.retention · nightly"] --> P["prune policies<br/><small>memory_access 30 d · working_set_log 90 d</small>"]
+    J --> H["owner hooks<br/><small>bus · emotion · scheduler</small>"]
+    P & H --> V["incremental_vacuum"] --> R["task_run.stats<br/><small>rows per table · bytes before/after</small>"]
+```
 
 ### Backups
 
@@ -765,7 +810,10 @@ graph LR
   step, not for history.
 * **Restore is offline** (`hedwig restore <file>`), refuses while HEDWIG is running, checks the
   backup first, and keeps the database it replaces as `pre-restore-…`, so a restore can itself be
-  undone. Tested end to end: back up, change, restore, the change is gone.
+  undone. A damaged database cannot be copied consistently (that is usually why it is being
+  restored), so it is moved aside as it is, with its `-wal` and `-shm` files, as `damaged-…`,
+  which pruning never removes. Tested end to end: back up, change, restore, the change is gone;
+  and the restore the startup gate recommends works on the damaged file it refused.
 * **A purge deletes every backup older than itself** (ADR-0024); the next night makes a clean one.
 * **`auto_vacuum` now takes effect.** It was set after `journal_mode = WAL`, by which point a
   new database already had its first page and the setting was silently ignored (found by the
@@ -800,7 +848,7 @@ free disk space, and whether the API answers.
 
 | Failure | Detection | Response |
 |---|---|---|
-| Corruption | `PRAGMA integrity_check` at startup and nightly | Refuse to start; name the newest good backup; never auto-repair |
+| Corruption | `PRAGMA quick_check` at startup, `integrity_check` nightly and in `hedwig doctor` | Refuse to start; name the newest backup that passes its check; never auto-repair (HRD-01) |
 | Migration fails mid-way | Transaction rollback + checksum mismatch | Restore the pre-migration snapshot automatically, then report |
 | `SQLITE_BUSY` under background load | Busy timeout exceeded | Governor pauses background writers; interactive path retries with jitter |
 | Embedding model changed underneath us | `embedding_state.model_id` ≠ `Embedder.model_id` at startup | Mark `reembed_status='pending'`, run re-embed job, retrieval falls back to lexical-only meanwhile |

@@ -513,7 +513,7 @@ the determinism test in [09](09-emotion-engine.md) §10 and of reproducible turn
 | The verdict rule | `emotion/appraisal.py` |
 | Correlated emotion events, history reference | `emotion/engine.py` |
 | The mind reader | `emotion/mind.py` |
-| `message.emotion_ref` | `migrations/0007_message_emotion.sql` |
+| `message.emotion_ref` | `src/hedwig/migrations/0007_message_emotion.sql` |
 | Tests | `tests/unit/test_brain_cognition.py`, `tests/integration/test_emotion_in_the_brain.py` |
 
 673 tests pass; `ruff`, `mypy --strict` and the three `import-linter` contracts are clean.

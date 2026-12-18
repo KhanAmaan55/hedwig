@@ -9,7 +9,7 @@ from httpx import ASGITransport, AsyncClient
 from hedwig.api.app import create_app
 from hedwig.core.clock import FakeClock
 from hedwig.core.config import load_config
-from hedwig.wiring import Container, build_container
+from hedwig.wiring import MIGRATIONS_DIR, Container, build_container
 
 
 async def test_health_reports_the_documented_shape(client: AsyncClient) -> None:
@@ -27,7 +27,9 @@ async def test_health_reports_the_documented_shape(client: AsyncClient) -> None:
     assert body["started_at"].endswith("+00:00")
     assert body["uptime_s"] >= 0
     assert {"api", "data_dir", "database"} <= set(body["subsystems"])
-    assert "schema_version" in body  # null until the store lands
+    # The newest migration applied; it was null, unfilled, until HRD-01 (docs/30 §4).
+    newest = len(list(MIGRATIONS_DIR.glob("*.sql")))
+    assert body["schema_version"] == newest
 
 
 async def test_health_uptime_follows_the_injected_clock(

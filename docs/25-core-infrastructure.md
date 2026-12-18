@@ -29,7 +29,7 @@ test of whether Layer 6 stayed honest ([02](02-system-architecture.md) §3).
 | **File storage** | `FileStorage` | `core/storage.py` | [05](05-data-model-and-database.md) §2 | `tests/unit/test_storage.py` |
 
 Supporting: `core/store/` (connection, pragmas, transactions, migrations) and
-`migrations/0001_platform.sql` (event outbox, state documents, task runs, blob metadata —
+`src/hedwig/migrations/0001_platform.sql` (event outbox, state documents, task runs, blob metadata —
 no domain tables).
 
 ---

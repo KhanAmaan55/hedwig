@@ -28,7 +28,7 @@ from typing import Any, Final
 
 from pydantic import ValidationError
 
-from hedwig.core.config import CONFIG_DIR, REPO_ROOT, Config, load_config
+from hedwig.core.config import CONFIG_DIR, ENV_FILE, Config, load_config
 from hedwig.core.errors import ConfigurationError, InvalidRequestError, NotFoundError
 from hedwig.core.logging import fields, get_logger
 from hedwig.core.ports import (
@@ -235,7 +235,7 @@ def _resolve_layers() -> list[tuple[ConfigSource, dict[str, Any]]]:
     return [
         (ConfigSource.FILE, _read_toml(CONFIG_DIR / "hedwig.toml")),
         (ConfigSource.LOCAL_FILE, _read_toml(CONFIG_DIR / "hedwig.local.toml")),
-        (ConfigSource.DOTENV, _read_env_file(REPO_ROOT / ".env")),
+        (ConfigSource.DOTENV, _read_env_file(ENV_FILE) if ENV_FILE else {}),
         (ConfigSource.ENVIRONMENT, _read_environ(os.environ)),
     ]
 

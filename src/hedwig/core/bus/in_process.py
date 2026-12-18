@@ -51,6 +51,10 @@ MAX_DRAIN_PASSES = 1000
 """Bounded so a permanently busy bus cannot make `drain()` hang a shutdown."""
 DEFAULT_REPLAY_WINDOW = timedelta(hours=24)
 
+EVENT_RETENTION = timedelta(days=90)
+"""How long the outbox keeps an event (HRD-03, docs/05 §7). Far beyond the replay window, so
+recovery never needs a removed one; the message and turn records are kept regardless."""
+
 _depth: ContextVar[int] = ContextVar("hedwig_event_depth", default=0)
 
 
@@ -648,6 +652,42 @@ class InProcessBus:
             event = _row_to_event(row)
             if pattern == "*" or _segments_match(segments, event.type):
                 yield event
+
+    def trim(self, now: datetime, *, limit: int) -> int:
+        """The retention hook for the outbox (HRD-03): one batch of at most `limit` events.
+
+        An event older than `EVENT_RETENTION` goes, with what points at it: its delivery
+        records and any *resolved* dead letter. An event with an open dead letter stays until
+        someone resolves it, because "nothing is discarded silently" (docs/04). Returns the
+        rows removed, events and records together.
+
+        The batch is chosen first, oldest events by `idx_event_time`, and every delete then
+        works on those ids through an index. Selecting "every old event" inside each delete
+        made one batch cost more the larger the backlog, on the event loop.
+        """
+        cutoff = (now - EVENT_RETENTION).isoformat(timespec="milliseconds")
+        with self._database.transaction():
+            ids = [
+                row["id"]
+                for row in self._database.query(
+                    "SELECT e.id FROM event e WHERE e.occurred_at < ? AND NOT EXISTS (SELECT 1 "
+                    "FROM event_dead_letter o WHERE o.event_id = e.id AND o.resolved_at IS NULL) "
+                    "ORDER BY e.occurred_at LIMIT ?",
+                    (cutoff, limit),
+                )
+            ]
+            if not ids:
+                return 0
+            batch = ", ".join("?" * len(ids))
+            # Pointers first, so the foreign keys hold at every step.
+            removed = self._database.execute(
+                f"DELETE FROM processed_event WHERE event_id IN ({batch})", ids
+            )
+            removed += self._database.execute(
+                f"DELETE FROM event_dead_letter WHERE event_id IN ({batch})", ids
+            )
+            removed += self._database.execute(f"DELETE FROM event WHERE id IN ({batch})", ids)
+        return removed
 
     async def drain(self) -> None:
         """Wait until every queued event and every scheduled retry has been handled.
