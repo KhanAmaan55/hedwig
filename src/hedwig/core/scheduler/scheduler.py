@@ -449,9 +449,11 @@ class AsyncTaskScheduler:
     def trim(self, now: datetime, *, limit: int) -> int:
         """The retention hook for run history (HRD-03): one batch, at most `limit` rows.
 
-        A finished run older than `RUN_RETENTION` goes, except each task's newest run and its
-        newest run with a resume point: what the scheduler reads back is never removed (when a
-        task is due comes from `task_state`).
+        A finished run older than `RUN_RETENTION` goes, except each task's newest run, its
+        newest run with a resume point, and the run `task_state.last_run_id` points at: what
+        the scheduler reads back is never removed (when a task is due comes from
+        `task_state`). The last matters while a task runs after a long gap: its newest row is
+        then the running one, and the previous run is still `last_run_id`.
         """
         return self._database.execute(
             """
@@ -463,6 +465,8 @@ class AsyncTaskScheduler:
                                ORDER BY n.queued_at DESC LIMIT 1)
                   AND r.id IS NOT (SELECT c.id FROM task_run c WHERE c.task_name = r.task_name
                                    AND c.cursor IS NOT NULL ORDER BY c.queued_at DESC LIMIT 1)
+                  AND r.id NOT IN (SELECT s.last_run_id FROM task_state s
+                                   WHERE s.last_run_id IS NOT NULL)
                 LIMIT ?
             )
             """,

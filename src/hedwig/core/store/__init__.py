@@ -14,7 +14,7 @@ from hedwig.core.store.migrations import (
     SchemaTooNewError,
     applied_versions,
 )
-from hedwig.core.store.startup import DatabaseCorruptError, open_database
+from hedwig.core.store.startup import DatabaseCorruptError, open_database, refuse_newer
 
 __all__ = [
     "Database",
@@ -25,4 +25,5 @@ __all__ = [
     "Transaction",
     "applied_versions",
     "open_database",
+    "refuse_newer",
 ]

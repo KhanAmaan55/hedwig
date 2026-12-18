@@ -41,6 +41,15 @@ PRAGMAS: tuple[tuple[str, str], ...] = (
 )
 
 
+def file_uri(path: Path, *, read_only: bool = False) -> str:
+    """The SQLite URI for a file, with the path percent-encoded.
+
+    `f"file:{path}"` breaks on a folder named with `#` or `?`: SQLite reads the rest as URI
+    syntax, opens a different file and drops `mode=ro`.
+    """
+    return path.resolve().as_uri() + ("?mode=ro" if read_only else "")
+
+
 class StorageError(HedwigError):
     """The database is unreachable, corrupt, or refused an operation."""
 
@@ -101,7 +110,7 @@ class Database:
             uri, use_uri = "file::memory:?cache=shared", True
         else:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            uri, use_uri = f"file:{self.path}{'?mode=ro' if self._read_only else ''}", True
+            uri, use_uri = file_uri(self.path, read_only=self._read_only), True
 
         try:
             connection = sqlite3.connect(

@@ -24,16 +24,19 @@ from hedwig.api.app import create_app_from_env
 from hedwig.cli import app
 from hedwig.core import config as config_module
 from hedwig.core.clock import FakeClock
-from hedwig.core.config import Config, load_config
+from hedwig.core.config import Config, RuntimeConfig, load_config
 from hedwig.core.store import (
     Database,
     DatabaseCorruptError,
+    MigrationError,
     MigrationRunner,
     SchemaTooNewError,
     open_database,
 )
+from hedwig.core.store.backups import check, restore
+from hedwig.core.store.migrations import schema_version
 from hedwig.doctor import run_checks
-from hedwig.wiring import MIGRATIONS_DIR
+from hedwig.wiring import MIGRATIONS_DIR, build_container
 
 CLOCK = "2026-12-18T09:00:00+00:00"
 NEWEST = len(list(MIGRATIONS_DIR.glob("*.sql")))
@@ -132,6 +135,24 @@ def test_a_file_that_is_not_a_database_is_refused_too(tmp_path: Path) -> None:
     assert "No sound backup was found" in refused.value.message
 
 
+def test_the_restore_the_gate_recommends_works_on_the_damaged_file(tmp_path: Path) -> None:
+    live = tmp_path / "hedwig.db"
+    backups = tmp_path / "backups"
+    backups.mkdir()
+    database = _migrated(live)
+    database.backup_to(backups / "hedwig-2026-12-17.db")
+    database.close()
+    _damage(live)
+    damaged = _digest(live)
+
+    kept = restore(backups / "hedwig-2026-12-17.db", live, stamp="20261218T090000")
+
+    assert kept == backups / "damaged-20261218T090000.db"
+    assert _digest(kept) == damaged, "the damaged file is moved aside as it was"
+    assert check(live) == "", "the backup is in place"
+    assert Database(live).quick_check() == []
+
+
 # -- 2. Is it from this version or an older one? -----------------------------------------------
 
 
@@ -158,7 +179,67 @@ def test_a_database_from_a_newer_hedwig_is_refused_untouched(tmp_path: Path) -> 
     assert not backups.exists(), "refused before any backup or write"
 
 
+def test_a_refused_file_in_the_older_journal_mode_keeps_every_byte(tmp_path: Path) -> None:
+    # A restored backup is in rollback-journal mode. A writable connection would switch it to
+    # WAL on open, rewriting the header, before the gate could refuse it.
+    live = tmp_path / "hedwig.db"
+    _migrated(live).close()
+    raw = sqlite3.connect(live)
+    raw.execute("PRAGMA journal_mode = DELETE")
+    raw.execute(
+        "INSERT INTO schema_migration (version, name, checksum, applied_at) "
+        "VALUES (?, 'from_the_future', 'x', ?)",
+        (NEWEST + 1, CLOCK),
+    )
+    raw.commit()
+    raw.close()
+    before = _digest(live)
+
+    with pytest.raises(SchemaTooNewError):
+        open_database(Database(live), MIGRATIONS_DIR, clock=FakeClock(CLOCK), backups_dir=None)
+
+    assert _digest(live) == before
+
+
+def test_a_container_built_without_migrating_still_refuses_a_newer_schema(
+    tmp_path: Path,
+) -> None:
+    live = tmp_path / "hedwig.db"
+    database = _migrated(live)
+    database.execute(
+        "INSERT INTO schema_migration (version, name, checksum, applied_at) "
+        "VALUES (?, 'from_the_future', 'x', ?)",
+        (NEWEST + 1, CLOCK),
+    )
+
+    with pytest.raises(SchemaTooNewError):
+        build_container(
+            load_config(runtime={"data_dir": str(tmp_path)}), database=database, migrate=False
+        )
+    database.close()
+
+
 # -- 3. Migrate: an upgrade from wherever the user's database was left -------------------------
+
+
+def test_a_migration_that_fails_halfway_leaves_nothing_behind(tmp_path: Path) -> None:
+    # `executescript` commits an open transaction before it runs; each file must still be
+    # all or nothing, or the next start fails on what the failed one left (review of PR 3).
+    migrations = tmp_path / "migrations"
+    shutil.copytree(MIGRATIONS_DIR, migrations)
+    broken = migrations / f"{NEWEST + 1:04d}_halfway.sql"
+    broken.write_text("CREATE TABLE halfway (id TEXT);\nCREATE TABLE halfway (id TEXT);\n")
+    database = Database(tmp_path / "hedwig.db")
+    runner = MigrationRunner(database, migrations, clock=FakeClock(CLOCK))
+
+    with pytest.raises(MigrationError, match="rolled back"):
+        runner.run()
+
+    assert database.query_one("SELECT name FROM sqlite_master WHERE name = 'halfway'") is None
+    assert schema_version(database) == NEWEST, "the files before it stay applied"
+    broken.write_text("CREATE TABLE halfway (id TEXT);\n")
+    assert [m.version for m in runner.run()] == [NEWEST + 1], "and the next start succeeds"
+    database.close()
 
 
 @pytest.mark.parametrize("left_at", [1, 9, NEWEST - 4, NEWEST - 1])
@@ -234,6 +315,22 @@ def test_version_reports_the_build_and_the_database(tmp_path: Path) -> None:
 # -- What an installed wheel needs -------------------------------------------------------------
 
 
+def test_the_default_data_folder_is_in_the_home_folder_with_no_config_file() -> None:
+    # An installed copy has no hedwig.toml; the default must still expand.
+    assert RuntimeConfig().data_dir == Path.home() / ".hedwig"
+
+
+def test_a_data_folder_named_with_uri_characters_is_read_where_it_is(tmp_path: Path) -> None:
+    folder = tmp_path / "notes #1? yes"
+    _migrated(folder / "hedwig.db").close()
+    env = {"HEDWIG_RUNTIME__DATA_DIR": str(folder)}
+
+    shown = CliRunner().invoke(app, ["version"], env=env)
+
+    assert f"database {NEWEST}" in shown.output, shown.output
+    assert sorted(p.name for p in tmp_path.iterdir()) == [folder.name], "no stray file opened"
+
+
 def test_the_schema_ships_inside_the_package() -> None:
     assert MIGRATIONS_DIR.parent == Path(hedwig.__file__).resolve().parent
     assert NEWEST > 0
@@ -253,7 +350,11 @@ def test_the_checked_in_config_only_restates_the_defaults(monkeypatch: pytest.Mo
             if isinstance(value, dict):
                 inner = code.get(key)
                 found += differences(value, inner if isinstance(inner, dict) else {}, f"{at}{key}.")
-            elif code.get(key) != value:
+            elif code.get(key) != value and not (
+                isinstance(value, str)
+                and value.startswith("~")
+                and code.get(key) == str(Path(value).expanduser())
+            ):  # a "~" path is read expanded, from the file or from the default alike
                 found.append(f"{at}{key}: file {value!r}, code {code.get(key)!r}")
         return found
 

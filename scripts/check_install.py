@@ -3,11 +3,13 @@
     uv run python scripts/check_install.py
 
 Builds the wheel, installs it into a fresh virtual environment in a throwaway folder outside
-this checkout, and runs the installed `hedwig` with a throwaway home and data folder, so nothing
-of yours is read or written and nothing from the source tree can leak in. It checks:
+this checkout, and runs the installed `hedwig` with a throwaway home, so nothing of yours is
+read or written and nothing from the source tree can leak in. No data folder is set: the
+default is what is under test. It checks:
 
 1. the wheel carries the schema (`hedwig/migrations/*.sql`);
-2. the installed copy knows it is not a checkout, and looks for settings in `~/.hedwig`;
+2. the installed copy knows it is not a checkout, and keeps settings and data in `~/.hedwig`,
+   expanded, whatever folder it is started from;
 3. `hedwig --version` names the schema this build knows;
 4. `hedwig serve` creates the database, migrates it, and answers `/v1/health` with that schema;
 5. `hedwig version` then reports the database at that schema, and `hedwig doctor` agrees.
@@ -48,19 +50,25 @@ def main() -> int:
             [
                 str(hedwig.with_name("python")),
                 "-c",
-                "from hedwig.core.config import FROM_CHECKOUT, CONFIG_DIR, ENV_FILE;"
-                "print(FROM_CHECKOUT, CONFIG_DIR, ENV_FILE)",
+                "from hedwig.core.config import FROM_CHECKOUT, CONFIG_DIR, ENV_FILE, load_config;"
+                "print(FROM_CHECKOUT, CONFIG_DIR, ENV_FILE, load_config().database_path, sep='\\n')",
             ],
             env,
             work,
         )
-        _expect(where.split() == ["False", str(work / "home" / ".hedwig"), "None"], where)
+        home = work / "home" / ".hedwig"
+        # One value per line: a temporary folder may have spaces in its name.
+        expected = ["False", str(home), "None", str(home / "hedwig.db")]
+        _expect(where.splitlines() == expected, where)
 
         version = _run([str(hedwig), "--version"], env, work)
         _expect(f"schema   {NEWEST} (this build)" in version, version)
         _expect("database none yet" in version, version)
 
         _serve_until_healthy(hedwig, env, work)
+
+        _expect((home / "hedwig.db").is_file(), f"no database at {home / 'hedwig.db'}")
+        _expect(not (work / "~").exists(), "the database went to a literal ./~ folder")
 
         after = _run([str(hedwig), "version"], env, work)
         _expect(f"database {NEWEST}\n" in after + "\n", after)
@@ -96,13 +104,12 @@ def _install(wheel: Path, venv: Path) -> Path:
 
 
 def _environment(work: Path) -> dict[str, str]:
-    """Only what a fresh machine would have, plus a home and data folder of our own."""
+    """Only what a fresh machine would have, plus a home of our own."""
     (work / "home").mkdir()
     keep = {k: v for k, v in os.environ.items() if k in {"PATH", "LANG", "LC_ALL", "TMPDIR"}}
     return {
         **keep,
         "HOME": str(work / "home"),
-        "HEDWIG_RUNTIME__DATA_DIR": str(work / "data"),
         "HEDWIG_API__PORT": str(_free_port()),
         "HEDWIG_LLM__ENDPOINT": "http://127.0.0.1:9",
         "HEDWIG_LOGGING__FILE_ENABLED": "false",

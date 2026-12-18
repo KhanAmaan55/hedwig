@@ -1104,3 +1104,19 @@ The branch was pushed with both commits, and HRD-03 followed:
   to act on, and the table must stay whole because metrics counts it; `memory_access` needed no
   rollup, because counts already live on each memory.
 
+**Review of PR 3** (CodeRabbit, ten findings, all fixed with a test each that fails without the fix):
+
+- **A migration is now all or nothing.** `executescript` committed the runner's transaction
+  before running, so a failed file left half its statements applied. This was older than Phase 8
+  and affected every migration.
+- **An installed copy kept its database in `./~/.hedwig`**: the default data folder was not
+  expanded when no `hedwig.toml` set it. The install check now runs with no data folder set.
+- **The startup gate checks on a read-only connection first**, so a refused file keeps every
+  byte. A container that does not migrate still refuses a newer schema.
+- **`hedwig restore` works on the damaged file the gate refused** (it used to vacuum it first and
+  fail), moving it aside as `damaged-…`.
+- **Paths with `#` or `?` open the right file**: every SQLite URI is now percent-encoded.
+- **Retention:** a bus batch reads its own events by index (flat at about 2 ms whether 5,000 or
+  50,000 events are waiting; before, 1 ms rising to 7 ms); the scheduler keeps the run
+  `task_state` points at; the doctor judges by the last full pass, not a run that stopped early.
+

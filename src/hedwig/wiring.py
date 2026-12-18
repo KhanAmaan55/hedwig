@@ -54,7 +54,7 @@ from hedwig.core.registry import InMemoryServiceRegistry
 from hedwig.core.scheduler import AsyncTaskScheduler, DailyTrigger, IntervalTrigger
 from hedwig.core.state import SqliteStateManager
 from hedwig.core.storage import ContentAddressedStorage
-from hedwig.core.store import Database, open_database
+from hedwig.core.store import Database, open_database, refuse_newer
 from hedwig.core.store.backups import Backups
 from hedwig.core.store.retention import Retention
 from hedwig.core.tracing import SpanStore
@@ -216,6 +216,8 @@ def build_container(
     if migrate:
         # The startup gate (HRD-01): refuse a corrupt or newer database, then migrate.
         open_database(database, MIGRATIONS_DIR, clock=clock, backups_dir=config.runtime.backups_dir)
+    else:
+        refuse_newer(database, MIGRATIONS_DIR)  # never run against a schema it does not know
 
     # Where the time goes (OBS-01, docs/19 §13): turn stages and bus handlers record spans.
     spans = SpanStore(database, clock=clock)

@@ -917,7 +917,9 @@ def restore(
         typer.secho(str(error), fg=typer.colors.RED, err=True)
         raise typer.Exit(1) from None
     print(f"restored {source.name}.")
-    if safety:
+    if safety and safety.name.startswith("damaged-"):
+        print(f"the damaged database it replaced is kept, untouched, as {safety.name}.")
+    elif safety:
         print(f"the database it replaced is kept as {safety.name}.")
 
 
@@ -1039,6 +1041,7 @@ def _version_text() -> str:
     """
     import sqlite3
 
+    from hedwig.core.store.database import file_uri
     from hedwig.core.store.migrations import discover
     from hedwig.wiring import MIGRATIONS_DIR
 
@@ -1049,7 +1052,7 @@ def _version_text() -> str:
         lines.append("database none yet")
         return "\n".join(lines)
     try:
-        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        connection = sqlite3.connect(file_uri(path, read_only=True), uri=True)
         try:
             row = connection.execute("SELECT MAX(version) FROM schema_migration").fetchone()
         finally:

@@ -654,39 +654,39 @@ class InProcessBus:
                 yield event
 
     def trim(self, now: datetime, *, limit: int) -> int:
-        """The retention hook for the outbox (HRD-03): one batch, at most `limit` rows.
+        """The retention hook for the outbox (HRD-03): one batch of at most `limit` events.
 
         An event older than `EVENT_RETENTION` goes, with what points at it: its delivery
         records and any *resolved* dead letter. An event with an open dead letter stays until
-        someone resolves it, because "nothing is discarded silently" (docs/04). Pointers go
-        first, so the foreign keys hold at every step.
+        someone resolves it, because "nothing is discarded silently" (docs/04). Returns the
+        rows removed, events and records together.
+
+        The batch is chosen first, oldest events by `idx_event_time`, and every delete then
+        works on those ids through an index. Selecting "every old event" inside each delete
+        made one batch cost more the larger the backlog, on the event loop.
         """
         cutoff = (now - EVENT_RETENTION).isoformat(timespec="milliseconds")
-        old = (  # old, and not held by an open dead letter
-            "SELECT e.id FROM event e WHERE e.occurred_at < ? AND NOT EXISTS (SELECT 1 FROM "
-            "event_dead_letter o WHERE o.event_id = e.id AND o.resolved_at IS NULL)"
-        )
-        removed = self._database.execute(
-            "DELETE FROM processed_event WHERE rowid IN (SELECT p.rowid FROM processed_event p "
-            f"WHERE p.event_id IN ({old}) LIMIT ?)",
-            (cutoff, limit),
-        )
-        if removed < limit:
-            removed += self._database.execute(
-                "DELETE FROM event_dead_letter WHERE rowid IN (SELECT d.rowid "
-                "FROM event_dead_letter d WHERE d.resolved_at IS NOT NULL "
-                f"AND d.event_id IN ({old}) LIMIT ?)",
-                (cutoff, limit - removed),
+        with self._database.transaction():
+            ids = [
+                row["id"]
+                for row in self._database.query(
+                    "SELECT e.id FROM event e WHERE e.occurred_at < ? AND NOT EXISTS (SELECT 1 "
+                    "FROM event_dead_letter o WHERE o.event_id = e.id AND o.resolved_at IS NULL) "
+                    "ORDER BY e.occurred_at LIMIT ?",
+                    (cutoff, limit),
+                )
+            ]
+            if not ids:
+                return 0
+            batch = ", ".join("?" * len(ids))
+            # Pointers first, so the foreign keys hold at every step.
+            removed = self._database.execute(
+                f"DELETE FROM processed_event WHERE event_id IN ({batch})", ids
             )
-        if removed < limit:
             removed += self._database.execute(
-                "DELETE FROM event WHERE rowid IN (SELECT e.rowid FROM event e "
-                "WHERE e.occurred_at < ? "
-                "AND NOT EXISTS (SELECT 1 FROM event_dead_letter d WHERE d.event_id = e.id) "
-                "AND NOT EXISTS (SELECT 1 FROM processed_event p WHERE p.event_id = e.id) "
-                "LIMIT ?)",
-                (cutoff, limit - removed),
+                f"DELETE FROM event_dead_letter WHERE event_id IN ({batch})", ids
             )
+            removed += self._database.execute(f"DELETE FROM event WHERE id IN ({batch})", ids)
         return removed
 
     async def drain(self) -> None:

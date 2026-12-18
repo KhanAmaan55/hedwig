@@ -5,8 +5,12 @@ Three steps, in this order, each refusing to start rather than guessing:
 1. **Is the file sound?** `PRAGMA quick_check`. A corrupt database is never repaired in place
    (docs/05 §9): HEDWIG names the newest backup that passes its check and stops.
 2. **Is it from this version or an older one?** A database written by a newer HEDWIG is refused
-   (`SchemaTooNewError`, raised by the migration runner) without being touched.
+   (`SchemaTooNewError`) without being touched.
 3. **Migrate**, with the pre-migration backup the runner always takes first.
+
+Steps 1 and 2 run on a separate read-only connection, before anything opens the file for
+writing: a writable connection sets WAL mode on open, which rewrites the header of a file in
+the older journal mode (a restored backup is one). A refused file is left exactly as it was.
 
 ```
 open ──► quick_check ──fail──► refuse: "hedwig restore <newest sound backup>"
@@ -31,7 +35,13 @@ from hedwig.core.logging import fields, get_logger
 from hedwig.core.ports import Clock
 from hedwig.core.store.backups import newest_sound
 from hedwig.core.store.database import Database
-from hedwig.core.store.migrations import Migration, MigrationRunner
+from hedwig.core.store.migrations import (
+    Migration,
+    MigrationRunner,
+    newest_known,
+    schema_version,
+    too_new,
+)
 
 logger = get_logger(__name__)
 
@@ -51,6 +61,30 @@ def open_database(
     backups_dir: Path | None,
 ) -> list[Migration]:
     """Check, refuse or migrate. Returns the migrations applied, newest last."""
+    if not database.is_memory and database.path.exists():
+        probe = Database(database.path, read_only=True)
+        try:
+            _refuse_damaged(probe, backups_dir)
+            refuse_newer(probe, migrations)
+        finally:
+            probe.close()
+    return MigrationRunner(database, migrations, clock=clock, backup_dir=backups_dir).run()
+
+
+def refuse_newer(database: Database, migrations: Path) -> None:
+    """Raise `SchemaTooNewError` if a newer HEDWIG wrote `database`. Reads only.
+
+    For every path that opens the database, including the ones that do not migrate
+    (`build_container(migrate=False)`): code must never run against a schema it does not know.
+    """
+    if not database.is_memory and not database.path.exists():
+        return  # nothing written yet; reading would create the file
+    applied, known = schema_version(database), newest_known(migrations)
+    if applied > known:
+        raise too_new(applied, known)
+
+
+def _refuse_damaged(database: Database, backups_dir: Path | None) -> None:
     problems = _first_lines(database.quick_check())
     if problems:
         backup = newest_sound(backups_dir) if backups_dir is not None else None
@@ -70,7 +104,6 @@ def open_database(
             problems=problems,
             backup=backup.name if backup is not None else None,
         )
-    return MigrationRunner(database, migrations, clock=clock, backup_dir=backups_dir).run()
 
 
 def _first_lines(problems: list[str], keep: int = 2, width: int = 160) -> list[str]:

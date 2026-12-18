@@ -18,7 +18,7 @@ from typing import Any
 from hedwig.core.logging import fields, get_logger
 from hedwig.core.ports import Clock
 from hedwig.core.ports.scheduler import TaskContext, TaskResult
-from hedwig.core.store.database import Database
+from hedwig.core.store.database import Database, file_uri
 
 logger = get_logger(__name__)
 
@@ -129,7 +129,7 @@ class Backups:
 def check(path: Path) -> str:
     """Empty if `path` is a sound HEDWIG database; otherwise what is wrong with it."""
     try:
-        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        connection = sqlite3.connect(file_uri(path, read_only=True), uri=True)
         try:
             integrity = [row[0] for row in connection.execute("PRAGMA integrity_check")]
             if integrity != ["ok"]:
@@ -156,27 +156,45 @@ def newest_sound(directory: Path) -> Path | None:
     return next((path for path in candidates if not check(path)), None)
 
 
+SIDECARS = ("-wal", "-shm")
+
+
 def restore(backup: Path, database: Path, *, stamp: str) -> Path | None:
     """Put `backup` in place of `database`, keeping what it replaces. HEDWIG must be stopped.
 
-    Returns the safety copy of the replaced database, if there was one.
+    A sound database is kept as one consistent copy, `pre-restore-STAMP.db`. A damaged one
+    cannot be vacuumed (that is usually why it is being restored, docs/05 §9), so it is moved
+    aside as it is, with its `-wal` and `-shm` files, as `damaged-STAMP.db*`; pruning never
+    touches those. Returns what was kept, if anything.
     """
     problem = check(backup)
     if problem:
         raise BackupError(f"That backup is not sound ({problem}); nothing was changed.")
-    safety = None
-    if database.exists():
-        safety = backup.parent / f"pre-restore-{stamp}.db"
-        current = sqlite3.connect(str(database))
+    kept = _keep_current(database, backup.parent, stamp) if database.exists() else None
+    for suffix in SIDECARS:
+        database.with_name(database.name + suffix).unlink(missing_ok=True)
+    shutil.copyfile(backup, database)
+    database.chmod(0o600)
+    return kept
+
+
+def _keep_current(database: Path, directory: Path, stamp: str) -> Path:
+    safety = directory / f"pre-restore-{stamp}.db"
+    try:
+        current = sqlite3.connect(file_uri(database), uri=True)
         try:
             current.execute("VACUUM INTO ?", (str(safety),))  # consistent, WAL included
         finally:
             current.close()
-    for suffix in ("-wal", "-shm"):
-        database.with_name(database.name + suffix).unlink(missing_ok=True)
-    shutil.copyfile(backup, database)
-    database.chmod(0o600)
-    return safety
+        return safety
+    except sqlite3.Error:
+        safety.unlink(missing_ok=True)  # a half-written copy is worse than none
+    damaged = directory / f"damaged-{stamp}.db"
+    for suffix in ("", *SIDECARS):
+        source = database.with_name(database.name + suffix)
+        if source.exists():
+            shutil.move(source, damaged.with_name(damaged.name + suffix))
+    return damaged
 
 
 def _newest_per(days: list[date], key: Any, count: int) -> list[date]:

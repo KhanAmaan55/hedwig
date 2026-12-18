@@ -703,8 +703,11 @@ Rules:
 
 1. **Forward only.** No `down` scripts. Rollback is restore-from-backup, which is what
    actually happens in practice; maintaining untested down-migrations is theatre.
-2. **Each file is one transaction.** Checksum recorded; a modified applied migration is a
-   startup error.
+2. **Each file is one transaction**, with its version record: all of it or none of it. The
+   runner opens the transaction inside the script, because `executescript` commits any
+   transaction already open before it runs (until the review of PR 3 a failed file left its
+   earlier statements applied, and the next start failed on them). Checksum recorded; a
+   modified applied migration is a startup error.
 3. **Migrations run automatically at startup**, after an automatic pre-migration backup of
    `hedwig.db` to `backups/pre-<version>-<timestamp>.db`. Non-negotiable: the user's memory
    is at stake.
@@ -727,6 +730,11 @@ graph LR
     N -->|yes| R2["refuse · untouched"]
     N -->|no| B["pre-migration backup, if anything is pending"] --> M["apply pending, one transaction each"] --> S["start"]
 ```
+
+The two checks run on a read-only connection, before anything opens the file for writing: a
+writable connection sets WAL mode on open, which would rewrite the header of a file in the older
+journal mode (a restored backup is one). A refused file keeps every byte. A container built
+without migrating (`hedwig models`) still refuses a newer schema.
 
 `quick_check` rather than the full `integrity_check` keeps a start fast on a large file; the full
 check runs nightly on every backup before it is kept. A refused `hedwig serve` exits with status
@@ -802,7 +810,10 @@ graph LR
   step, not for history.
 * **Restore is offline** (`hedwig restore <file>`), refuses while HEDWIG is running, checks the
   backup first, and keeps the database it replaces as `pre-restore-…`, so a restore can itself be
-  undone. Tested end to end: back up, change, restore, the change is gone.
+  undone. A damaged database cannot be copied consistently (that is usually why it is being
+  restored), so it is moved aside as it is, with its `-wal` and `-shm` files, as `damaged-…`,
+  which pruning never removes. Tested end to end: back up, change, restore, the change is gone;
+  and the restore the startup gate recommends works on the damaged file it refused.
 * **A purge deletes every backup older than itself** (ADR-0024); the next night makes a clean one.
 * **`auto_vacuum` now takes effect.** It was set after `journal_mode = WAL`, by which point a
   new database already had its first page and the setting was silently ignored (found by the

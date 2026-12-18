@@ -64,7 +64,9 @@ class RuntimeConfig(BaseModel):
     model_config = {"frozen": True, "extra": "forbid"}
 
     environment: Environment = "development"
-    data_dir: Path = Path("~/.hedwig")
+    data_dir: Path = Field(default=Path("~/.hedwig"), validate_default=True)
+    """Expanded even when nothing sets it: an installed copy has no `hedwig.toml`, and an
+    unexpanded default put the database in `./~/.hedwig` under whatever folder it started in."""
     timezone: str = ""
     """IANA name, e.g. "Europe/Lisbon". Empty means the system's local zone, which is the
     right default for an application that runs on the user's own machine. Read by the

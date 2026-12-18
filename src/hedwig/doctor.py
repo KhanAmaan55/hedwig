@@ -22,6 +22,7 @@ import httpx
 from hedwig.core.config import Config
 from hedwig.core.store import Database
 from hedwig.core.store.backups import NIGHTLY, check
+from hedwig.core.store.database import file_uri
 from hedwig.core.store.migrations import discover
 from hedwig.core.token import TokenFile
 
@@ -99,7 +100,7 @@ def _database(path: Path, migrations: Path) -> list[Finding]:
     if not path.exists():
         return [Finding("database", "warn", "none yet", "start HEDWIG once")]
     try:
-        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        connection = sqlite3.connect(file_uri(path, read_only=True), uri=True)
         try:
             integrity = [r[0] for r in connection.execute("PRAGMA integrity_check")]
             dangling = connection.execute("PRAGMA foreign_key_check").fetchall()
@@ -148,7 +149,7 @@ def _recent(path: Path, today: date) -> Finding:
         return Finding("last 7 days", "ok", "nothing yet")
     since = (today - timedelta(days=7)).isoformat()
     try:
-        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        connection = sqlite3.connect(file_uri(path, read_only=True), uri=True)
         try:
             rows = connection.execute(
                 "SELECT status, latency_ms FROM turn WHERE started_at >= ?", (since,)
@@ -174,31 +175,52 @@ def _recent(path: Path, today: date) -> Finding:
 
 
 def _retention(path: Path, today: date) -> Finding:
-    """The last nightly retention pass (HRD-03): what it removed, and how big the file is."""
+    """The last nightly retention pass (HRD-03): what it removed, and how big the file is.
+
+    Judged by the last *full* pass (`task_state.last_success_at`). A run that stopped early so
+    the user could talk is stored as completed but is not one, and a string of them must
+    still end in the eight-day warning.
+    """
     if not path.exists():
         return Finding("retention", "ok", "nothing yet")
+    task = "storage.retention"
     try:
-        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        connection = sqlite3.connect(file_uri(path, read_only=True), uri=True)
         try:
-            row = connection.execute(
-                "SELECT finished_at, status, stats FROM task_run WHERE task_name = "
-                "'storage.retention' AND finished_at IS NOT NULL ORDER BY queued_at DESC LIMIT 1"
+            last = connection.execute(
+                "SELECT finished_at, status FROM task_run WHERE task_name = ? "
+                "AND finished_at IS NOT NULL ORDER BY queued_at DESC LIMIT 1",
+                (task,),
+            ).fetchone()
+            full = connection.execute(
+                "SELECT s.last_success_at, r.stats FROM task_state s LEFT JOIN task_run r "
+                "ON r.task_name = s.task_name AND r.finished_at = s.last_success_at "
+                "WHERE s.task_name = ?",
+                (task,),
             ).fetchone()
         finally:
             connection.close()
     except sqlite3.Error:
         return Finding("retention", "ok", "not recorded by this version yet")
     size = f"{path.stat().st_size / 1_048_576:.0f} MB"
-    if row is None:
+    if last is None:
         return Finding(
             "retention", "warn", f"has not run yet; database {size}", "it runs each night"
         )
-    finished, status, stats = row
-    day = date.fromisoformat(str(finished)[:10])
+    finished, status = last
     if status != "completed":
+        day = date.fromisoformat(str(finished)[:10])
         return Finding("retention", "warn", f"last run {day} {status}", "hedwig trace --recent")
-    rows = int(json.loads(stats or "{}").get("rows", 0))
-    detail = f"last run {day}, {rows:,} rows removed; database {size}"
+    if full is None or full[0] is None:
+        return Finding(
+            "retention",
+            "warn",
+            f"no full pass yet: each run stopped early while you were talking; database {size}",
+            "leave HEDWIG running overnight",
+        )
+    day = date.fromisoformat(str(full[0])[:10])
+    rows = int(json.loads(full[1] or "{}").get("rows", 0))
+    detail = f"last full pass {day}, {rows:,} rows removed; database {size}"
     if (today - day).days > 8:
         return Finding("retention", "warn", detail, "leave HEDWIG running overnight")
     return Finding("retention", "ok", detail)

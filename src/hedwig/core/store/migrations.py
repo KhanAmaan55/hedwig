@@ -123,6 +123,22 @@ def schema_version(database: Database) -> int:
     return int(row[0]) if row and row[0] is not None else 0
 
 
+def too_new(database_version: int, known: int) -> SchemaTooNewError:
+    """The refusal for a database written by a newer HEDWIG, worded once for every caller."""
+    return SchemaTooNewError(
+        f"This database was written by a newer HEDWIG (schema version {database_version}); "
+        f"this one only knows up to {known}. Nothing was changed. Install the newer HEDWIG "
+        "again, or restore a backup made before the upgrade (`hedwig restore`).",
+        database=database_version,
+        known=known,
+    )
+
+
+def newest_known(directory: Path) -> int:
+    """The newest schema version this build's migrations reach."""
+    return max((migration.version for migration in discover(directory)), default=0)
+
+
 class MigrationRunner:
     """Applies pending migrations, backing up first."""
 
@@ -146,14 +162,7 @@ class MigrationRunner:
         newest_known = max((migration.version for migration in available), default=0)
         unknown = sorted(version for version in applied if version > newest_known)
         if unknown:
-            raise SchemaTooNewError(
-                f"This database was written by a newer HEDWIG (schema version {unknown[-1]}); "
-                f"this one only knows up to {newest_known}. Nothing was changed. Install the "
-                "newer HEDWIG again, or restore a backup made before the upgrade "
-                "(`hedwig restore`).",
-                database=unknown[-1],
-                known=newest_known,
-            )
+            raise too_new(unknown[-1], newest_known)
 
         for migration in available:
             recorded = applied.get(migration.version)
@@ -180,20 +189,27 @@ class MigrationRunner:
         applied: list[Migration] = []
         for migration in pending:
             logger.info("applying migration", extra=fields(migration=str(migration)))
+            # One transaction per file, opened inside the script itself. `executescript`
+            # commits any transaction already open before it runs, so wrapping it in
+            # `Database.transaction()` left a failed file's earlier statements applied with no
+            # version recorded, and the next start then failed on them.
+            connection = self._database.connection
             try:
-                with self._database.transaction() as connection:
-                    connection.executescript(migration.sql)
-                    connection.execute(
-                        "INSERT INTO schema_migration (version, name, checksum, applied_at) "
-                        "VALUES (?, ?, ?, ?)",
-                        (
-                            migration.version,
-                            migration.name,
-                            migration.checksum,
-                            self._clock.now().isoformat(timespec="milliseconds"),
-                        ),
-                    )
+                connection.executescript(f"BEGIN IMMEDIATE;\n{migration.sql}")
+                connection.execute(
+                    "INSERT INTO schema_migration (version, name, checksum, applied_at) "
+                    "VALUES (?, ?, ?, ?)",
+                    (
+                        migration.version,
+                        migration.name,
+                        migration.checksum,
+                        self._clock.now().isoformat(timespec="milliseconds"),
+                    ),
+                )
+                connection.execute("COMMIT")
             except Exception as exc:
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
                 raise MigrationError(
                     f"migration {migration} failed and was rolled back: {exc}"
                 ) from exc

@@ -16,7 +16,7 @@ import pytest
 
 from hedwig.core.bus.in_process import InProcessBus
 from hedwig.core.clock import FakeClock
-from hedwig.core.config import load_config
+from hedwig.core.config import Config, load_config
 from hedwig.core.scheduler.scheduler import AsyncTaskScheduler
 from hedwig.core.store import Database, MigrationRunner
 from hedwig.core.store.retention import POLICIES, Kind, Retention, RetentionHook
@@ -244,6 +244,60 @@ async def test_old_runs_go_but_each_task_keeps_its_newest_and_its_resume_point(
     assert stats["removed"]["scheduler"] == 2
 
 
+async def test_the_run_task_state_points_at_is_kept_while_its_successor_runs(
+    database: Database, clock: FakeClock
+) -> None:
+    # Retention itself after a long gap: its newest row is the running one, and the previous
+    # run, far past the window, is still what task_state.last_run_id points at.
+    _run(database, "r_before", "storage.retention", _ago(clock, days=120))
+    _run(database, "r_previous", "storage.retention", _ago(clock, days=100))
+    _run(database, "r_now", "storage.retention", _ago(clock, minutes=1), status="running")
+    database.execute(
+        "INSERT INTO task_state (task_name, last_run_id, updated_at) VALUES (?, ?, ?)",
+        ("storage.retention", "r_previous", _ago(clock, days=100)),
+    )
+
+    stats = await _retention(
+        database, clock, scheduler=AsyncTaskScheduler(database, clock=clock)
+    ).run()
+
+    kept = {r["id"] for r in database.query("SELECT id FROM task_run")}
+    assert kept == {"r_previous", "r_now"}
+    assert stats["removed"]["scheduler"] == 1
+    assert database.foreign_key_check() == []
+
+
+def test_a_bus_batch_costs_the_same_whatever_the_backlog(tmp_path: Path) -> None:
+    """One batch reads its own events by index, not every old event (review of PR 3)."""
+    import time
+
+    def batch_seconds(backlog: int) -> float:
+        database = Database(tmp_path / f"bus-{backlog}.db")
+        clock = FakeClock("2026-12-18T03:00:00+00:00")
+        MigrationRunner(database, MIGRATIONS_DIR, clock=clock).run()
+        old = _ago(clock, days=200)
+        database.execute_many(
+            "INSERT INTO event (id, type, occurred_at, source, correlation_id, payload) "
+            "VALUES (?, 't', ?, 's', 'c', '{}')",
+            [(f"e{i:06}", old) for i in range(backlog)],
+        )
+        database.execute_many(
+            "INSERT INTO processed_event (subscription, event_id, status, processed_at) "
+            "VALUES (?, ?, 'ok', ?)",
+            [(s, f"e{i:06}", old) for i in range(backlog) for s in ("a", "b")],
+        )
+        bus = InProcessBus(database, clock=clock)
+        start = time.perf_counter()
+        for _ in range(5):
+            assert bus.trim(clock.now(), limit=500) == 500 * 3
+        elapsed = (time.perf_counter() - start) / 5
+        database.close()
+        return elapsed
+
+    small, large = batch_seconds(5_000), batch_seconds(50_000)
+    assert large < small * 3 + 0.02, (small, large)
+
+
 # -- what the doctor says ----------------------------------------------------------------------
 
 
@@ -251,19 +305,56 @@ def test_the_doctor_reports_the_last_pass(tmp_path: Path) -> None:
     config = load_config(runtime={"data_dir": str(tmp_path)}, api={"port": 9})
     database = Database(config.database_path)
     MigrationRunner(database, MIGRATIONS_DIR, clock=FakeClock("2026-12-17T03:00:00+00:00")).run()
-    database.execute(
-        "INSERT INTO task_run (id, task_name, trigger, status, queued_at, finished_at, stats, "
-        "correlation_id) VALUES ('r', 'storage.retention', 'schedule', 'completed', ?, ?, ?, 'c')",
-        ("2026-12-17T03:00:00", "2026-12-17T03:00:02", json.dumps({"rows": 1204})),
-    )
+    _finished(database, "r", "2026-12-17T03:00:02", {"rows": 1204}, full=True)
     database.close()
 
-    def finding(today: date) -> tuple[str, str]:
-        found = {f.name: f for f in run_checks(config, migrations=MIGRATIONS_DIR, today=today)}
-        return found["retention"].status, found["retention"].detail
+    status, detail = _finding(config, date(2026, 12, 18))
+    late, _ = _finding(config, date(2027, 1, 5))
 
-    status, detail = finding(date(2026, 12, 18))
-    late, _ = finding(date(2027, 1, 5))
-
-    assert status == "ok" and detail.startswith("last run 2026-12-17, 1,204 rows removed")
+    assert status == "ok" and detail.startswith("last full pass 2026-12-17, 1,204 rows removed")
     assert late == "warn"
+
+
+def test_the_doctor_does_not_count_a_run_that_stopped_early(tmp_path: Path) -> None:
+    config = load_config(runtime={"data_dir": str(tmp_path)}, api={"port": 9})
+    database = Database(config.database_path)
+    MigrationRunner(database, MIGRATIONS_DIR, clock=FakeClock("2026-12-17T03:00:00+00:00")).run()
+    # Stored as completed, but it yielded: last_success_at never moved.
+    _finished(database, "y", "2026-12-17T03:00:02", {"rows": 10, "yielded": True}, full=False)
+    database.close()
+
+    status, detail = _finding(config, date(2026, 12, 18))
+
+    assert status == "warn" and detail.startswith("no full pass yet")
+
+    database = Database(config.database_path)
+    _finished(database, "f", "2026-12-01T03:00:02", {"rows": 5}, full=True)
+    _finished(database, "y2", "2026-12-17T03:00:02", {"yielded": True}, full=False)
+    database.close()
+
+    status, detail = _finding(config, date(2026, 12, 18))
+
+    assert status == "warn", "a string of early stops still ends in the eight-day warning"
+    assert detail.startswith("last full pass 2026-12-01, 5 rows removed")
+
+
+def _finished(
+    database: Database, run_id: str, at: str, stats: dict[str, object], *, full: bool
+) -> None:
+    database.execute(
+        "INSERT INTO task_run (id, task_name, trigger, status, queued_at, finished_at, stats, "
+        "correlation_id) VALUES (?, 'storage.retention', 'schedule', 'completed', ?, ?, ?, 'c')",
+        (run_id, at, at, json.dumps(stats)),
+    )
+    database.execute(
+        "INSERT INTO task_state (task_name, last_success_at, last_run_id, updated_at) "
+        "VALUES ('storage.retention', ?, ?, ?) ON CONFLICT (task_name) DO UPDATE SET "
+        "last_run_id = excluded.last_run_id, last_success_at = "
+        "CASE WHEN ? THEN excluded.last_success_at ELSE last_success_at END",
+        (at if full else None, run_id, at, 1 if full else 0),
+    )
+
+
+def _finding(config: Config, today: date) -> tuple[str, str]:
+    found = {f.name: f for f in run_checks(config, migrations=MIGRATIONS_DIR, today=today)}
+    return found["retention"].status, found["retention"].detail
