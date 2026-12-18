@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 
 from hedwig.api.deps import ContainerDep
 from hedwig.core.ports import PluginStatus
+from hedwig.core.store.migrations import schema_version
 
 router = APIRouter(tags=["system"])
 
@@ -46,7 +47,7 @@ class Health(BaseModel):
     status: Status
     version: str
     schema_version: int | None = Field(
-        default=None, description="Database schema version; null until the store lands."
+        default=None, description="The database's schema version: the newest migration applied."
     )
     environment: str
     started_at: str
@@ -78,6 +79,7 @@ async def health(container: ContainerDep, response: Response) -> Health:
     return Health(
         status=overall,
         version=container.version,
+        schema_version=schema_version(container.database),
         environment=container.config.runtime.environment,
         started_at=container.started_at.isoformat(timespec="milliseconds"),
         uptime_s=round(container.uptime_seconds(), 3),

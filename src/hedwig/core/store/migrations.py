@@ -11,6 +11,10 @@ The rules, all enforced below:
 2. **One transaction per file.** A failed migration leaves nothing behind.
 3. **Checksums.** Editing an applied migration is a startup error, not a mystery next month.
 4. **Automatic backup first.** The user's memory is at stake and disk is cheap.
+5. **Never older code on a newer database** (HRD-01). A version applied here that this build
+   does not have means the database was written by a newer HEDWIG. Running on it would read
+   tables it does not understand and could write rows the newer code then trips over, so it
+   is refused before anything is touched.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ from hedwig.core.clock import SystemClock
 from hedwig.core.errors import HedwigError
 from hedwig.core.logging import fields, get_logger
 from hedwig.core.ports import Clock
-from hedwig.core.store.database import Database
+from hedwig.core.store.database import Database, StorageError
 
 logger = get_logger(__name__)
 
@@ -45,6 +49,12 @@ class MigrationError(HedwigError):
 
     code = "migration_failed"
     http_status = 500
+
+
+class SchemaTooNewError(MigrationError):
+    """The database was migrated by a newer HEDWIG than this one (rule 5)."""
+
+    code = "schema_too_new"
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,6 +111,18 @@ def applied_versions(database: Database) -> dict[int, str]:
     }
 
 
+def schema_version(database: Database) -> int:
+    """The newest migration applied to `database`; 0 for a database never migrated.
+
+    A read and nothing else, so `/v1/health` can ask on every poll.
+    """
+    try:
+        row = database.query_one("SELECT MAX(version) FROM schema_migration")
+    except StorageError:  # no schema_migration table: never migrated
+        return 0
+    return int(row[0]) if row and row[0] is not None else 0
+
+
 class MigrationRunner:
     """Applies pending migrations, backing up first."""
 
@@ -121,6 +143,18 @@ class MigrationRunner:
         applied = applied_versions(self._database)
         available = discover(self._directory)
 
+        newest_known = max((migration.version for migration in available), default=0)
+        unknown = sorted(version for version in applied if version > newest_known)
+        if unknown:
+            raise SchemaTooNewError(
+                f"This database was written by a newer HEDWIG (schema version {unknown[-1]}); "
+                f"this one only knows up to {newest_known}. Nothing was changed. Install the "
+                "newer HEDWIG again, or restore a backup made before the upgrade "
+                "(`hedwig restore`).",
+                database=unknown[-1],
+                known=newest_known,
+            )
+
         for migration in available:
             recorded = applied.get(migration.version)
             if recorded is not None and recorded != migration.checksum:
@@ -132,8 +166,7 @@ class MigrationRunner:
         return [migration for migration in available if migration.version not in applied]
 
     def current_version(self) -> int:
-        applied = applied_versions(self._database)
-        return max(applied, default=0)
+        return schema_version(self._database)
 
     def run(self) -> list[Migration]:
         """Apply everything pending. Returns what was applied, newest last."""

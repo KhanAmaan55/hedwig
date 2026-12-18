@@ -682,10 +682,12 @@ CREATE TABLE schema_migration (
 
 Numbered forward-only SQL files plus a ~50-line runner. No framework.
 
-What exists today, each landing with the milestone that needed it:
+They live inside the package, `src/hedwig/migrations/`, so an installed wheel carries its
+schema (HRD-01). The first nine, each landing with the milestone that needed it (the folder
+holds the rest, one per story that changed the schema):
 
 ```
-migrations/
+src/hedwig/migrations/
 ├── 0001_platform.sql       ← M2: event outbox, state documents, task runs, blob metadata
 ├── 0002_llm.sql            ← M3: model registry, generation log
 ├── 0003_conversation.sql   ← M5: session, message, turn  (§5.1)
@@ -709,6 +711,27 @@ Rules:
 4. **Data migrations that need the LLM** (e.g. re-summarising) are *jobs*, not migrations.
    Migrations only change shape; jobs change content, resumably.
 5. **Schema-lint test** asserts the conventions in §3 across the whole schema.
+6. **Never older code on a newer database** (HRD-01). A database with a migration this build
+   does not have was written by a newer HEDWIG; startup refuses it, untouched, and says to
+   install the newer version or restore a backup from before the upgrade.
+
+#### The startup gate (HRD-01)
+
+Every start runs `core/store/startup.py` before anything subscribes:
+
+```mermaid
+graph LR
+    O["open hedwig.db"] --> Q{"PRAGMA quick_check"}
+    Q -->|"damaged or not a database"| R1["refuse · name the newest backup that passes its check"]
+    Q -->|ok| N{"a migration this build lacks?"}
+    N -->|yes| R2["refuse · untouched"]
+    N -->|no| B["pre-migration backup, if anything is pending"] --> M["apply pending, one transaction each"] --> S["start"]
+```
+
+`quick_check` rather than the full `integrity_check` keeps a start fast on a large file; the full
+check runs nightly on every backup before it is kept. A refused `hedwig serve` exits with status
+1 and the remedy as its last line, not a traceback. `hedwig version` (or `--version`) prints the
+build's schema and the database's, read-only; `/v1/health` reports `schema_version`.
 
 Why not Alembic: we have one linear history, one database, one developer's machine.
 Alembic's value is branching histories and autogeneration from an ORM — we have neither.
@@ -800,7 +823,7 @@ free disk space, and whether the API answers.
 
 | Failure | Detection | Response |
 |---|---|---|
-| Corruption | `PRAGMA integrity_check` at startup and nightly | Refuse to start; name the newest good backup; never auto-repair |
+| Corruption | `PRAGMA quick_check` at startup, `integrity_check` nightly and in `hedwig doctor` | Refuse to start; name the newest backup that passes its check; never auto-repair (HRD-01) |
 | Migration fails mid-way | Transaction rollback + checksum mismatch | Restore the pre-migration snapshot automatically, then report |
 | `SQLITE_BUSY` under background load | Busy timeout exceeded | Governor pauses background writers; interactive path retries with jitter |
 | Embedding model changed underneath us | `embedding_state.model_id` ≠ `Embedder.model_id` at startup | Mark `reembed_status='pending'`, run re-embed job, retrieval falls back to lexical-only meanwhile |

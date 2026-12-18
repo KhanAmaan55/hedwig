@@ -325,7 +325,7 @@ queue drains.
 | Scripted/replay provider | `llm/recorded.py` |
 | JSON parse → repair → validate | `llm/structured.py` |
 | Counters and histograms | `llm/metrics.py` |
-| Call records | `migrations/0002_llm.sql` (`llm_call`) |
+| Call records | `src/hedwig/migrations/0002_llm.sql` (`llm_call`) |
 | Tests | `tests/unit/test_ollama_provider.py`, `tests/unit/test_llm_gateway.py` |
 
 The gateway is registered as a non-critical service (`llm`) in `wiring.py`, so a missing

@@ -117,7 +117,19 @@ def _database(path: Path, migrations: Path) -> list[Finding]:
         found.append(Finding("database", "warn", f"{len(dangling)} dangling references"))
     else:
         found.append(Finding("database", "ok", f"{path.stat().st_size / 1_048_576:.1f} MB, intact"))
-    pending = [m for m in discover(migrations) if m.version not in applied]
+    known = discover(migrations)
+    newest_known = max((m.version for m in known), default=0)
+    if max(applied, default=0) > newest_known:
+        found.append(
+            Finding(
+                "schema",
+                "fail",
+                f"written by a newer HEDWIG (version {max(applied)}; this one knows {newest_known})",
+                "install the newer HEDWIG, or `hedwig restore` a backup from before the upgrade",
+            )
+        )
+        return found
+    pending = [m for m in known if m.version not in applied]
     found.append(
         Finding(
             "schema", "warn", f"{len(pending)} migrations to apply", "start HEDWIG to apply them"

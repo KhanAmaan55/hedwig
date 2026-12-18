@@ -71,7 +71,7 @@ of what exists in code. Update it as each milestone lands.
 | Platform: config, clock, ids, logging, correlation, errors | **Implemented** (M1) | `src/hedwig/core/` |
 | Event bus, config manager, plugin loader, state, registry, scheduler, file storage | **Implemented** (M2) | `src/hedwig/core/`, [25](25-core-infrastructure.md) |
 | Composition root / DI | **Implemented** (M1) | `src/hedwig/wiring.py` |
-| Database, migrations, schema | **Implemented** (M2, M5, M6) | `src/hedwig/core/store/`, `migrations/` |
+| Database, migrations, schema | **Implemented** (M2, M5, M6) | `src/hedwig/core/store/`, `src/hedwig/migrations/` |
 | Language model gateway: tiering, streaming, structured output, metrics | **Implemented** (M3) | `src/hedwig/llm/` |
 | Brain: graph, nodes, routing, planner, caps | **Implemented** (M4) | `src/hedwig/brain/` |
 | Memory: episodic, semantic, importance, decay, forgetting | **Implemented** (M5) | `src/hedwig/memory/` |
@@ -81,6 +81,7 @@ of what exists in code. Update it as each milestone lands.
 | Voice as the reply streams (sentence by sentence); push-to-talk | **Implemented** (VOI-04, [15](15-avatar-controller.md) §14) | `frontend/src/voice/` |
 | Live channel: idempotent sends, pushed mind state, model warm-up | **Implemented** (FND-06, EMO-02, G12, [16](16-api-structure.md) §13.1, [14](14-language-model-gateway.md) §15) | `src/hedwig/api/routes/stream.py`, `src/hedwig/brain/graph.py` |
 | Nightly checked backups, offline restore, `hedwig doctor` | **Implemented** (SEC-03, [05](05-data-model-and-database.md) §7) | `src/hedwig/core/store/backups.py`, `src/hedwig/doctor.py` |
+| Install from the wheel; the startup gate (refuse a damaged or newer database, then migrate); `hedwig --version` | **Implemented** (HRD-01, [05](05-data-model-and-database.md) §6, [30](30-hardening.md) §4) | `src/hedwig/core/store/startup.py`, `src/hedwig/migrations/`, `scripts/check_install.py` |
 | Project memory: goals with a journal; finished projects recalled when named | **Implemented** (MEM-06, [08](08-state-management.md) §13, [ADR-0025](adr/0025-projects-are-goals-with-a-journal.md)) | `src/hedwig/goals/`, Goals tab *Journal* |
 | Local documents: notes recalled with the file named, secrets skipped | **Implemented** (KNW-01, [13](13-knowledge-and-tools.md) §14) | `src/hedwig/knowledge/documents.py`, Data tab *Your documents* |
 | PDF and Word documents, cited by page or heading | **Implemented** (KNW-04, [13](13-knowledge-and-tools.md) §15) | `src/hedwig/knowledge/formats.py` |

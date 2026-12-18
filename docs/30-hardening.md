@@ -1,6 +1,6 @@
 # 30 — Phase 8: Hardening
 
-**Status:** Design · planned 2026-12-18, nothing built yet · **Depends on:** [05](05-data-model-and-database.md), [17](17-backend-architecture.md), [20](20-testing-strategy.md), [21](21-security-privacy-ethics.md), [22](22-roadmap.md) §3 Phase 8 · **Stories:** HRD-01 … HRD-08 in [29](29-backlog.md) §4.14
+**Status:** Design · planned 2026-12-18; decisions D1–D4 taken; HRD-01 built (2026-12-18) · **Depends on:** [05](05-data-model-and-database.md), [17](17-backend-architecture.md), [20](20-testing-strategy.md), [21](21-security-privacy-ethics.md), [22](22-roadmap.md) §3 Phase 8 · **Stories:** HRD-01 … HRD-08 in [29](29-backlog.md) §4.14
 
 ---
 
@@ -84,14 +84,13 @@ Rules this design keeps:
   nightly workflow uses free GitHub-hosted runners (the repository is public).
 - **Each module owns its own data's retention.** The compact job runs policies; it does not
   know what a memory access or a mood is. Modules hand it hooks at wiring time, by composition.
-- **Decisions that need the user are marked** and listed in §6. Nothing marked is built before a
-  yes.
+- **Decisions that needed the user** are listed in §6, with what was decided on 2026-12-18.
 
 ---
 
 ## 4. Stories
 
-### HRD-01 — Installable and upgradable from one command · P0 · M
+### HRD-01 — Installable and upgradable from one command · P0 · M · **Built 2026-12-18**
 
 **Why first:** the wheel is broken without it, and every other install story builds on it.
 
@@ -135,6 +134,26 @@ sequenceDiagram
 **Tradeoff:** `quick_check` skips index-to-table consistency, which the full check covers. The
 full check still runs nightly before a backup is kept, so at worst a fault is found within a day.
 
+#### As built
+
+All five points above, plus three things the build turned up:
+
+- **Configuration had the same flaw as the migrations.** `config/` and `.env` were found next to
+  the source tree, so an installed copy had nowhere to put its settings, and looked for a `.env`
+  inside its install folder. A copy not run from a checkout (`FROM_CHECKOUT`) now reads
+  `~/.hedwig/hedwig.local.toml` and no `.env`. The checked-in `config/hedwig.toml` only restates
+  the defaults in code; a test keeps the two equal, so its absence changes nothing.
+- **`/v1/health` never filled in `schema_version`** ("null until the store lands"). It now
+  reports the newest migration applied, by a read-only query, since health is polled.
+- **"Untouched" means the same schema and rows, not the same bytes.** Opening a WAL database
+  moves SQLite's file-change counter in the header (bytes 24–27, 92–95), so the newer-schema
+  test compares a full SQL dump.
+
+A refused start ends `hedwig serve` with exit status 1 and the gate's own words. The fresh
+install check is `scripts/check_install.py`, run by the CI job "Fresh install"; it needs no model,
+because HEDWIG answers health with a 503 when Ollama is unreachable, which counts as started.
+Tests: `tests/integration/test_startup_gate.py` (13), and the health test now checks the schema.
+
 ### HRD-02 — Runs as a service, and the app attaches to it · P1 · M · Depends on HRD-01
 
 - `hedwig install-service` / `uninstall-service` write a **launchd agent** (macOS,
@@ -165,15 +184,15 @@ The policies in [05](05-data-model-and-database.md) §7, built and enforced.
   | `HOOK(owner)` | The owning module reduces them | `memory_access` → aggregate after 30 d; `emotion_history` → hourly after 30 d, daily after a year |
 
 - **Events.** `event` rows older than 90 days are removed once every durable subscriber has
-  processed them. Dead-lettered events are kept until resolved. See decision D3 on whether
-  they are deleted or archived.
+  processed them. Dead-lettered events are kept until resolved. They are deleted, not
+  archived (decision D3).
 - **`llm_call` prompts** older than 7 days lose their `prompt_ref` blob; the row (model, tokens,
   timings) is kept for metrics.
 - **`storage.compact`**, a weekly scheduled job: run every policy in batches, yielding between
   batches as reflection does (`lease.should_yield()`), then `incremental_vacuum`. It records
   before and after sizes in `task_run`; `hedwig doctor` shows the last result.
 - **Purge interplay:** pruning only removes rows, so purge stays complete (ADR-0024). No new
-  place holds user content unless D3 chooses archive files.
+  place holds user content (D3).
 
 ```mermaid
 graph LR
@@ -238,7 +257,7 @@ graph LR
 **Tradeoff:** live evals outside CI means a model regression is caught at release, not
 overnight. It avoids slow, flaky CPU runs in CI and a self-hosted runner (D1).
 
-### HRD-06 — The token in the OS keychain · P2 · M · Needs decision D2
+### HRD-06 — The token in the OS keychain · P2 · M · Opt-in (decision D2)
 
 - A **`SecretStore` port** (named in `core/config.py` but not built) with two adapters:
   `KeychainSecretStore` (the `keyring` library: macOS Keychain, Windows Credential Manager,
@@ -295,15 +314,15 @@ graph LR
 
 Order to build: **HRD-01 → HRD-03 → HRD-04 → HRD-05 → HRD-02 → HRD-07 → HRD-06 → HRD-08.**
 HRD-01 and HRD-03 fix things that are wrong today; the soak then proves them; the nightly
-workflow keeps them proven. HRD-06 waits on D2.
+workflow keeps them proven.
 
 ---
 
-## 6. Decisions that need your yes
+## 6. Decisions
 
 Under the project's guardrails these are not decided by the architect alone.
 
-| # | Decision | Options | Recommended |
+| # | Decision | Options | Decided (2026-12-18, by the user: the recommended option each time) |
 |---|---|---|---|
 | **D1** | Where live-model evals run | (a) your machine, by hand, as the release gate · (b) GitHub-hosted runners with Ollama on CPU, free but slow (a 4B model on 4 vCPUs) and likely flaky · (c) a self-hosted runner on your Mac: fast, but on a public repository it can be made to run code from other people's pull requests unless locked down | **(a)**, with recorded evals nightly in GitHub |
 | **D2** | Keychain support | add `keyring` (MIT) as a dependency, keychain opt-in · keychain by default · not now | **Opt-in**, file stays the default |
@@ -325,7 +344,7 @@ encryption and sets the trigger (a user request or a shared machine). Neither ha
 | Live evals on your machine | No flaky CI, no self-hosted runner risk | Regressions found at release, not overnight | A trusted GPU runner exists |
 | Simulated year with recorded replies | Fast, deterministic, nightly | Says nothing about model quality | — |
 | Keychain opt-in | No surprise prompts that stop a headless service | The file remains the common case | The 30-day install shows no prompt issues → make it the default on macOS |
-| Delete old events (if D3 agrees) | One place for content; purge stays simple | No event replay beyond 90 days | Re-derivation from events is ever needed |
+| Delete old events (D3) | One place for content; purge stays simple | No event replay beyond 90 days | Re-derivation from events is ever needed |
 
 ---
 

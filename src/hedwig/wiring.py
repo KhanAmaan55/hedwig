@@ -54,7 +54,7 @@ from hedwig.core.registry import InMemoryServiceRegistry
 from hedwig.core.scheduler import AsyncTaskScheduler, DailyTrigger, IntervalTrigger
 from hedwig.core.state import SqliteStateManager
 from hedwig.core.storage import ContentAddressedStorage
-from hedwig.core.store import Database, MigrationRunner
+from hedwig.core.store import Database, open_database
 from hedwig.core.store.backups import Backups
 from hedwig.core.tracing import SpanStore
 from hedwig.curiosity import CuriosityStore, Explorer, FindingsMindReader, GapDetector
@@ -94,7 +94,8 @@ from hedwig.tools import (
 
 logger = get_logger(__name__)
 
-MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
+MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+"""Inside the package, so an installed wheel carries its schema (HRD-01, docs/30 §4)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -211,9 +212,8 @@ def build_container(
     #    only thing here that touches the disk during construction.
     database = database or Database(config.database_path)
     if migrate:
-        MigrationRunner(
-            database, MIGRATIONS_DIR, clock=clock, backup_dir=config.runtime.backups_dir
-        ).run()
+        # The startup gate (HRD-01): refuse a corrupt or newer database, then migrate.
+        open_database(database, MIGRATIONS_DIR, clock=clock, backups_dir=config.runtime.backups_dir)
 
     # Where the time goes (OBS-01, docs/19 §13): turn stages and bus handlers record spans.
     spans = SpanStore(database, clock=clock)

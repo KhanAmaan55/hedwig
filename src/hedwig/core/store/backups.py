@@ -144,6 +144,18 @@ def check(path: Path) -> str:
     return ""
 
 
+def newest_sound(directory: Path) -> Path | None:
+    """The most recent backup that passes `check`, nightly or one-step; None if there is none.
+
+    Only called when something has already gone wrong, so checking each candidate in full is
+    affordable: usually the first one passes.
+    """
+    if not directory.is_dir():
+        return None
+    candidates = sorted(directory.glob("*.db"), key=lambda p: p.stat().st_mtime, reverse=True)
+    return next((path for path in candidates if not check(path)), None)
+
+
 def restore(backup: Path, database: Path, *, stamp: str) -> Path | None:
     """Put `backup` in place of `database`, keeping what it replaces. HEDWIG must be stopped.
 

@@ -30,7 +30,7 @@ none were asked for).
 |---|---|---|
 | Ten traits, identity core, rendering | `personality/` | [10](10-personality-engine.md) §3–4 |
 | Trait evolution: seven guardrails, explicit-instruction fast path, reversal | `personality/` | [10](10-personality-engine.md) §5 |
-| Persistence: traits, history, proposals, identity | `migrations/0008_personality.sql` | [05](05-data-model-and-database.md) §5.4 |
+| Persistence: traits, history, proposals, identity | `src/hedwig/migrations/0008_personality.sql` | [05](05-data-model-and-database.md) §5.4 |
 | Relationship model | `memory/relationship.py` | [06](06-memory-architecture.md) §3.3, [05](05-data-model-and-database.md) §5.2 |
 | Session end (the relationship update's trigger) | `sessions/` | [02](02-system-architecture.md) §5.1 ("inactivity timeout") |
 | Prompt assembly | `llm/prompts.py` | [14](14-language-model-gateway.md) §5 |
@@ -490,10 +490,10 @@ relationship_tally    -- per-session accumulator, cleared when the session ends
 | The seven guardrails | `personality/drift.py` |
 | Bands, leans, generation parameters, the cap of twelve | `personality/rendering.py` |
 | Instruction detection | `personality/instructions.py` |
-| Persistence | `personality/store.py`, `migrations/0008_personality.sql` |
+| Persistence | `personality/store.py`, `src/hedwig/migrations/0008_personality.sql` |
 | The service | `personality/engine.py` |
 | The composed mind reader | `personality/mind.py` |
-| Relationship memory | `memory/relationship.py`, `migrations/0009_relationship.sql` |
+| Relationship memory | `memory/relationship.py`, `src/hedwig/migrations/0009_relationship.sql` |
 | Session end | `sessions/store.py` |
 | Prompt assembly | `llm/prompts.py` |
 | The responder | `llm/responder.py` |

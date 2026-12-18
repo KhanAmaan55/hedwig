@@ -118,8 +118,8 @@ the repository, ahead of any new cognitive capability.
 | G14 | Event recovery runs once, inside `bus.start()`, before emotion, personality and relationship subscribe in their own `start()`. After a crash their missed events are never re-delivered: at-least-once silently does not cover them | Reliability bug (pre-existing) | Fixed by FND-07 |
 | G15 | The restatement rule dropped a recalled memory when *any* window message appeared in it, HEDWIG's own repeated replies included | Bug | Fixed with MEM-02 (`brain/context.py`) |
 | G13 | `VITE_HEDWIG_API` both moved the Vite proxy and was exposed to the page, so setting it bypassed the proxy (and the token it adds) | Config trap | Fixed with UX-02: the proxy also reads `HEDWIG_API_BASE_URL` |
-| G16 | `Database.integrity_check()` says HEDWIG refuses to start on a corrupt database, but nothing calls it at startup | Doc/code drift | HRD-01 |
-| G17 | `MIGRATIONS_DIR` is found relative to the source checkout, so an installed wheel has no migrations and cannot create its database; a database newer than the code is not refused | Packaging bug | HRD-01 |
+| G16 | `Database.integrity_check()` says HEDWIG refuses to start on a corrupt database, but nothing calls it at startup | Doc/code drift | Fixed by HRD-01 |
+| G17 | `MIGRATIONS_DIR` is found relative to the source checkout, so an installed wheel has no migrations and cannot create its database; a database newer than the code is not refused | Packaging bug | Fixed by HRD-01 |
 
 ---
 
@@ -592,11 +592,11 @@ me whether everything HEDWIG needs is in place and what to do if not.
 ### 4.14 Hardening (Phase 8)
 
 Designed in [30](30-hardening.md); each story's design, diagram and tradeoffs are there. The
-decisions D1–D4 in [30](30-hardening.md) §6 need the user's yes before the stories that depend
-on them are built.
+decisions D1–D4 ([30](30-hardening.md) §6) were taken by the user on 2026-12-18: live evals by
+hand as the release gate, keychain opt-in, old events deleted, no packaged desktop app yet.
 
 #### HRD-01 — Installable and upgradable from one command
-**Status:** Planned (2026-12-18) · **P0** · **M** · **Depends on:** — · **Modules:** `wiring.py`, `core/store/migrations.py`, `cli`, CI, `migrations/` → `src/hedwig/migrations/`
+**Status:** Done (2026-12-18) · **P0** · **M** · **Depends on:** — · **Modules:** `core/store/startup.py`, `core/store/migrations.py`, `core/config.py`, `wiring.py`, `api/app.py`, `api/routes/health.py`, `doctor.py`, `cli`, CI, `migrations/` → `src/hedwig/migrations/`
 
 As the user, I want `uv tool install` on a clean machine to give me a HEDWIG that starts, and an
 upgrade that can never leave my database half-migrated or opened by older code.
@@ -606,6 +606,10 @@ upgrade that can never leave my database half-migrated or opened by older code.
   database newer than the code is refused; pending migrations run after a pre-migration copy.
 - `hedwig --version`; a CI job installs the built wheel outside the checkout and starts it; an
   upgrade test from the previous release's schema.
+- **As built** ([30](30-hardening.md) §4): an installed copy reads its settings from
+  `~/.hedwig/hedwig.local.toml` and no `.env`; `/v1/health` reports `schema_version` at last;
+  upgrades tested from schemas 1, 9, 20 and 23. `test_startup_gate.py` (13 tests);
+  `scripts/check_install.py` in CI.
 
 #### HRD-02 — Runs as a service, and the app attaches to it
 **Status:** Planned (2026-12-18) · **P1** · **M** · **Depends on:** HRD-01 · **Modules:** `cli`, `doctor.py`, `electron/main.ts`
@@ -650,7 +654,7 @@ the night it lands, measured against recorded baselines.
   fidelity.
 
 #### HRD-06 — The token in the OS keychain
-**Status:** Planned (2026-12-18), needs decision D2 · **P2** · **M** · **Depends on:** — · **Modules:** `core/ports/secrets.py`, `core/token.py`, `api/auth.py`, `doctor.py`
+**Status:** Planned (2026-12-18), opt-in per D2 · **P2** · **M** · **Depends on:** — · **Modules:** `core/ports/secrets.py`, `core/token.py`, `api/auth.py`, `doctor.py`
 
 As the user, I want the API token held by my operating system's keychain when I choose it.
 
@@ -678,9 +682,9 @@ being true.
 
 ## 5. Next up
 
-**Phase 8, hardening** ([30](30-hardening.md)). Build order: HRD-01 → HRD-03 → HRD-04 →
-HRD-05 → HRD-02 → HRD-07 → HRD-06 → HRD-08. Decisions D1–D4 ([30](30-hardening.md) §6) come
-first.
+**Phase 8, hardening** ([30](30-hardening.md)). Build order: ~~HRD-01~~ (done 2026-12-18) →
+**HRD-03** → HRD-04 → HRD-05 → HRD-02 → HRD-07 → HRD-06 → HRD-08. Decisions D1–D4 taken
+([30](30-hardening.md) §6).
 
 ### Before Phase 8
 
@@ -1068,4 +1072,19 @@ and the startup integrity check is never called (G16); both go into HRD-01. Four
 put to the user before the stories that need them: where live evals run (D1), keychain support
 (D2), deleting rather than archiving old events (D3), and how far desktop packaging goes (D4).
 Also fixed in passing: the voice row of §3.2, stale since VOI-04.
+
+The user took the recommended answer to each decision (live evals by hand, keychain opt-in, old
+events deleted, no packaged desktop app yet) and asked for HRD-01, which is built:
+
+- **The migrations live in `src/hedwig/migrations/`**, so the wheel carries its schema. The
+  fresh install check (`scripts/check_install.py`, a new CI job) builds the wheel, installs it
+  in a clean environment outside the checkout and starts it with no model.
+- **The startup gate** (`core/store/startup.py`): `quick_check`, refusing a damaged file and
+  naming the newest backup that passes its check; refusing a database from a newer HEDWIG,
+  untouched; then backup and migrate. A refused `hedwig serve` exits 1 with the remedy.
+- **Found on the way:** the configuration files had the migrations' flaw (an installed copy now
+  reads `~/.hedwig/hedwig.local.toml`), and `/v1/health` had never filled `schema_version`.
+- `hedwig version` / `--version` now print the build's schema and the database's. Running it
+  here showed the developer's own `~/.hedwig` database at schema 9, fifteen behind: the next
+  start backs it up and migrates it, the path the upgrade tests cover.
 

@@ -12,6 +12,12 @@ One layered model, resolved once at startup, validated, and frozen thereafter
 
 Nested keys use a double underscore in the environment: `HEDWIG_API__PORT=9000`.
 
+Where the files are depends on how HEDWIG is run (HRD-01, docs/30 §4). From a source checkout
+they are `config/` and `.env` at the repository root, as above. An installed copy has no
+repository: its machine-local file is `~/.hedwig/hedwig.local.toml`, and no `.env` is read.
+The checked-in `config/hedwig.toml` only restates the defaults in code, so an installed copy
+without it behaves the same (a test keeps the two equal).
+
 Two rules that are easy to break and expensive to fix:
 
 * **Secrets never live in config files.** They come from the OS keychain through a
@@ -33,8 +39,14 @@ from pydantic_settings import (
     TomlConfigSettingsSource,
 )
 
-REPO_ROOT = Path(__file__).resolve().parents[3]
-CONFIG_DIR = REPO_ROOT / "config"
+PACKAGE_DIR = Path(__file__).resolve().parents[1]
+REPO_ROOT = PACKAGE_DIR.parents[1]
+FROM_CHECKOUT = PACKAGE_DIR.parent.name == "src" and (REPO_ROOT / "pyproject.toml").is_file()
+"""Running from a source checkout (development, an editable install) rather than a wheel."""
+CONFIG_DIR = REPO_ROOT / "config" if FROM_CHECKOUT else Path("~/.hedwig").expanduser()
+ENV_FILE: Path | None = REPO_ROOT / ".env" if FROM_CHECKOUT else None
+"""An installed copy reads no `.env`: there is no project folder to find one in, and guessing a
+path relative to site-packages could read an unrelated file."""
 
 Environment = Literal["development", "production", "test"]
 
@@ -361,7 +373,7 @@ class Config(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="HEDWIG_",
         env_nested_delimiter="__",
-        env_file=(REPO_ROOT / ".env"),
+        env_file=ENV_FILE,
         env_file_encoding="utf-8",
         extra="forbid",
         frozen=True,

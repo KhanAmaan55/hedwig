@@ -1027,8 +1027,67 @@ def token_rotate() -> None:
 
 @app.command()
 def version() -> None:
-    """Print the version."""
-    print(f"hedwig {__version__}")
+    """Print the version, the schema this build knows, and the database's schema."""
+    print(_version_text())
+
+
+def _version_text() -> str:
+    """Three facts an upgrade question needs (HRD-01): the code, its schema, the file's schema.
+
+    Read-only, and works with HEDWIG stopped: it opens the database file read-only, if there
+    is one, and never migrates.
+    """
+    import sqlite3
+
+    from hedwig.core.store.migrations import discover
+    from hedwig.wiring import MIGRATIONS_DIR
+
+    known = max((m.version for m in discover(MIGRATIONS_DIR)), default=0)
+    lines = [f"hedwig {__version__}", f"schema   {known} (this build)"]
+    path = load_config().database_path
+    if not path.exists():
+        lines.append("database none yet")
+        return "\n".join(lines)
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            row = connection.execute("SELECT MAX(version) FROM schema_migration").fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error as error:
+        lines.append(f"database unreadable ({error}); run `hedwig doctor`")
+        return "\n".join(lines)
+    applied = int(row[0] or 0)
+    note = (
+        " (newer than this build)"
+        if applied > known
+        else f" ({known - applied} to apply at next start)"
+        if applied < known
+        else ""
+    )
+    lines.append(f"database {applied}{note}")
+    return "\n".join(lines)
+
+
+def _print_version(value: bool) -> None:
+    if value:
+        print(_version_text())
+        raise typer.Exit()
+
+
+@app.callback()
+def _options(
+    show_version: Annotated[
+        bool,
+        typer.Option(
+            "--version",
+            callback=_print_version,
+            is_eager=True,
+            help="Print the version and schema versions, then exit.",
+        ),
+    ] = False,
+) -> None:
+    """HEDWIG — a persistent digital companion. Local-first, private by default."""
 
 
 def main() -> None:

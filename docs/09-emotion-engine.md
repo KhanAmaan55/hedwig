@@ -382,7 +382,7 @@ the mood timeline in the inspector stays queryable indefinitely without unbounde
 | Mapping matrix: appraisal to deltas | `emotion/mapping.py` |
 | Bindings: state to behaviour | `emotion/bindings.py` |
 | The service: subscription, tick, events | `emotion/engine.py` |
-| Persistence | `emotion/store.py`, `migrations/0006_emotion.sql` |
+| Persistence | `emotion/store.py`, `src/hedwig/migrations/0006_emotion.sql` |
 | The brain seam | `emotion/mind.py` |
 | HTTP | `api/routes/mind.py` |
 | Tests | `tests/unit/test_emotion_{dynamics,appraisal,bindings,engine}.py`, `tests/integration/test_emotion_in_the_brain.py`, `tests/architecture/test_conventions.py` |
