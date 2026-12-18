@@ -743,20 +743,34 @@ Trigger to adopt it: a second concurrent schema branch actually exists.
 
 Estimated at 20 turns/day of real use:
 
-| Table | Growth/year | Policy |
+| Table | Growth/year | Policy (as built, HRD-03) |
 |---|---|---|
 | `message`, `turn` | ~15 MB | Kept indefinitely (raw record is the fallback for re-derivation) |
-| `episode` | ~40 k rows, ~60 MB | Decay + forgetting keeps *active* set bounded (~10 k); tombstoned bodies move to `archive/` |
+| `episode` | ~40 k rows, ~60 MB | Decay + forgetting keeps the *active* set bounded (~10 k); tombstones make forgetting reversible |
 | `belief` | ~5 k rows | Merged and superseded aggressively by T2 |
-| `event` | ~500 k rows, ~300 MB | Archived to `archive/events-YYYY-MM.jsonl.gz` after 90 days |
-| `emotion_history` | ~100 k rows | Downsampled after 30 days to hourly means; after a year to daily |
-| `memory_access` | ~200 k rows | Aggregated into `access_count`/`last_accessed_at` after 30 days, rows dropped |
-| `working_set_log` | ~150 MB | Pruned after 90 days (explainability window) |
-| `llm_call` prompts | large | `prompt_ref` blobs only when tracing enabled; pruned after 7 days |
+| `event` | ~500 k rows, ~300 MB | **Deleted** after 90 days with its delivery records; an event an open dead letter holds stays until resolved. Not archived: decision D3, [ADR-0027](adr/0027-every-table-declares-its-retention.md) |
+| `emotion_history` | ~100 k rows | Thinned after 30 days to one *recorded* state per hour, after a year to one per day; a state a message cites is kept for good |
+| `appraisal` | ~100 k rows | Deleted after 30 days unless a kept state points at it |
+| `memory_access` | ~200 k rows | Deleted after 30 days; counts and last access already live on the memory |
+| `working_set_log` | ~150 MB | Deleted after 90 days (the *Why?* window) |
+| `task_run` | a few rows per job per night; to be measured by HRD-04 | Deleted after 90 days; each task keeps its newest run and its resume point |
+| `span` | one per stage and handler; to be measured by HRD-04 | Deleted after 30 days by `telemetry.prune_spans` (OBS-01) |
+| `llm_call` | a few rows per turn; to be measured by HRD-04 | Kept: `/v1/metrics` counters must never go down. No prompts are stored, so the planned 7-day prompt rule has nothing to act on |
 | `vec_memory` | 768 × 4 B × rows ≈ 120 MB | Follows episode/belief lifecycle |
 
-Target: **under 1 GB of hot database after a year of daily use.** A `db compact` job runs
-weekly (archive + incremental vacuum) and reports before/after sizes.
+Target: **under 1 GB of hot database after a year of daily use.** Every table declares one of
+four policies in `core/store/retention.py` (`keep`, `lifecycle`, `prune`, `owned`), and an
+architecture test fails on a table without one. The nightly `storage.retention` job runs the
+`prune` policies itself and calls each owner's hook (bus, emotion, scheduler) for the rest, in
+batches of 500, stopping when the user starts talking; then it runs `incremental_vacuum` and
+records rows removed and bytes before and after. `hedwig doctor` shows the last pass.
+
+```mermaid
+graph LR
+    J["storage.retention · nightly"] --> P["prune policies<br/><small>memory_access 30 d · working_set_log 90 d</small>"]
+    J --> H["owner hooks<br/><small>bus · emotion · scheduler</small>"]
+    P & H --> V["incremental_vacuum"] --> R["task_run.stats<br/><small>rows per table · bytes before/after</small>"]
+```
 
 ### Backups
 

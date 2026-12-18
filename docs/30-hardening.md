@@ -1,6 +1,6 @@
 # 30 — Phase 8: Hardening
 
-**Status:** Design · planned 2026-12-18; decisions D1–D4 taken; HRD-01 built (2026-12-18) · **Depends on:** [05](05-data-model-and-database.md), [17](17-backend-architecture.md), [20](20-testing-strategy.md), [21](21-security-privacy-ethics.md), [22](22-roadmap.md) §3 Phase 8 · **Stories:** HRD-01 … HRD-08 in [29](29-backlog.md) §4.14
+**Status:** Design · planned 2026-12-18; decisions D1–D4 taken; HRD-01 and HRD-03 built (2026-12-18) · **Depends on:** [05](05-data-model-and-database.md), [17](17-backend-architecture.md), [20](20-testing-strategy.md), [21](21-security-privacy-ethics.md), [22](22-roadmap.md) §3 Phase 8 · **Stories:** HRD-01 … HRD-08 in [29](29-backlog.md) §4.14
 
 ---
 
@@ -58,9 +58,9 @@ graph TB
     end
 
     subgraph bounded["Bounded growth (HRD-03, HRD-04)"]
-        R["core/store/retention.py<br/><small>policy per table · arch test</small>"] --> C["storage.compact · weekly"]
-        H1["memory: aggregate memory_access"] -.->|"registered hook"| C
-        H2["emotion: downsample history"] -.->|"registered hook"| C
+        R["core/store/retention.py<br/><small>policy per table · arch test</small>"] --> C["storage.retention · nightly"]
+        H1["bus · scheduler: trim old rows"] -.->|"registered hook"| C
+        H2["emotion: thin the timeline"] -.->|"registered hook"| C
         Y["soak: one simulated year"] -->|"asserts"| R
     end
 
@@ -168,7 +168,7 @@ Tests: `tests/integration/test_startup_gate.py` (13), and the health test now ch
 **Tradeoff:** generated unit files rather than a cross-platform service library: no new
 dependency, two small templates to keep right, both tested by rendering and parsing.
 
-### HRD-03 — Bounded growth: retention and weekly compaction · P0 · L
+### HRD-03 — Bounded growth: retention and nightly trimming · P0 · L · **Built 2026-12-18**
 
 The policies in [05](05-data-model-and-database.md) §7, built and enforced.
 
@@ -205,6 +205,31 @@ graph LR
 **Tradeoff:** hooks owned by memory and emotion rather than SQL in one place: the compact job
 stays ignorant of their schemas, so either module can be replaced; the price is two small
 interfaces to test.
+
+#### As built
+
+Recorded in [ADR-0027](adr/0027-every-table-declares-its-retention.md); policies in
+[05](05-data-model-and-database.md) §7. Where it differs from the design above, and why:
+
+- **Nightly, not weekly** (`storage.retention`): batches of 500 are cheap, the nightly backup
+  already vacuums, and "older than N days" then holds to within a day.
+- **Owners are bus, emotion and scheduler**, not memory. `memory_access` needs no rollup: each
+  access already updates the memory's count and last-access time, so its rows are a pure log,
+  pruned at 30 days by the generic policy.
+- **The mood timeline keeps a recorded state per hour or day, not an average**: it stays made of
+  states HEDWIG was in, and needs no new `cause` in the schema. A state a message cites
+  (`message.emotion_ref`) is never removed.
+- **`llm_call` is kept whole**: `/v1/metrics` counts it and a counter must never go down; it
+  holds no prompts. Audits (`tool_call`, `egress_log`) are kept whole too.
+- **`span` keeps its own 30-day job**, named as its `lifecycle` bound rather than moved.
+- **Migration 0025 adds four indexes** so the "is anything still pointing at this?" checks do
+  not scan whole tables at a year's size. Indexes only, no data change.
+- The job stops between batches when the user starts talking; the run is recorded incomplete and
+  the next tick resumes. `hedwig doctor` shows the last pass and warns after eight days without
+  one.
+
+Tests: `tests/integration/test_retention.py` (8; each guard confirmed to fail its test when
+removed) and an architecture test that every table has a policy.
 
 ### HRD-04 — One simulated year · P1 · L · Depends on HRD-03
 

@@ -51,6 +51,10 @@ MAX_DRAIN_PASSES = 1000
 """Bounded so a permanently busy bus cannot make `drain()` hang a shutdown."""
 DEFAULT_REPLAY_WINDOW = timedelta(hours=24)
 
+EVENT_RETENTION = timedelta(days=90)
+"""How long the outbox keeps an event (HRD-03, docs/05 §7). Far beyond the replay window, so
+recovery never needs a removed one; the message and turn records are kept regardless."""
+
 _depth: ContextVar[int] = ContextVar("hedwig_event_depth", default=0)
 
 
@@ -648,6 +652,42 @@ class InProcessBus:
             event = _row_to_event(row)
             if pattern == "*" or _segments_match(segments, event.type):
                 yield event
+
+    def trim(self, now: datetime, *, limit: int) -> int:
+        """The retention hook for the outbox (HRD-03): one batch, at most `limit` rows.
+
+        An event older than `EVENT_RETENTION` goes, with what points at it: its delivery
+        records and any *resolved* dead letter. An event with an open dead letter stays until
+        someone resolves it, because "nothing is discarded silently" (docs/04). Pointers go
+        first, so the foreign keys hold at every step.
+        """
+        cutoff = (now - EVENT_RETENTION).isoformat(timespec="milliseconds")
+        old = (  # old, and not held by an open dead letter
+            "SELECT e.id FROM event e WHERE e.occurred_at < ? AND NOT EXISTS (SELECT 1 FROM "
+            "event_dead_letter o WHERE o.event_id = e.id AND o.resolved_at IS NULL)"
+        )
+        removed = self._database.execute(
+            "DELETE FROM processed_event WHERE rowid IN (SELECT p.rowid FROM processed_event p "
+            f"WHERE p.event_id IN ({old}) LIMIT ?)",
+            (cutoff, limit),
+        )
+        if removed < limit:
+            removed += self._database.execute(
+                "DELETE FROM event_dead_letter WHERE rowid IN (SELECT d.rowid "
+                "FROM event_dead_letter d WHERE d.resolved_at IS NOT NULL "
+                f"AND d.event_id IN ({old}) LIMIT ?)",
+                (cutoff, limit - removed),
+            )
+        if removed < limit:
+            removed += self._database.execute(
+                "DELETE FROM event WHERE rowid IN (SELECT e.rowid FROM event e "
+                "WHERE e.occurred_at < ? "
+                "AND NOT EXISTS (SELECT 1 FROM event_dead_letter d WHERE d.event_id = e.id) "
+                "AND NOT EXISTS (SELECT 1 FROM processed_event p WHERE p.event_id = e.id) "
+                "LIMIT ?)",
+                (cutoff, limit - removed),
+            )
+        return removed
 
     async def drain(self) -> None:
         """Wait until every queued event and every scheduled retry has been handled.

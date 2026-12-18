@@ -56,6 +56,7 @@ from hedwig.core.state import SqliteStateManager
 from hedwig.core.storage import ContentAddressedStorage
 from hedwig.core.store import Database, open_database
 from hedwig.core.store.backups import Backups
+from hedwig.core.store.retention import Retention
 from hedwig.core.tracing import SpanStore
 from hedwig.curiosity import CuriosityStore, Explorer, FindingsMindReader, GapDetector
 from hedwig.emotion import EmotionEngine, EmotionMindReader, EmotionStore
@@ -80,6 +81,7 @@ from hedwig.memory import (
 from hedwig.personality import DriftLimits, PersonalityEngine, PersonalityStore, PersonaMindReader
 from hedwig.privacy import Exporter, Purger
 from hedwig.reflection import NightlyReflection, PeriodicReflection, SessionReflector
+from hedwig.reflection.common import user_is_talking
 from hedwig.sessions import SqliteSessionStore
 from hedwig.speech import PiperSpeaker, WhisperListener
 from hedwig.telemetry import Traces
@@ -341,9 +343,11 @@ def build_container(
     #    Optional: a user who wants a flat companion is a legitimate configuration, and
     #    `DefaultMindReader` is exactly what a flat companion is.
     emotion: EmotionEngine | None = None
+    # Built whether or not emotion is on: its tables exist either way, and retention trims them.
+    emotion_store = EmotionStore(database, clock=clock)
     if config.emotion.enabled:
         emotion = EmotionEngine(
-            EmotionStore(database, clock=clock),
+            emotion_store,
             clock=clock,
             bus=bus,
             timezone=config.runtime.timezone,
@@ -653,6 +657,24 @@ def build_container(
             trigger=DailyTrigger(hour=config.memory.maintenance_hour),
             priority=Priority.MAINTENANCE,
             description="Back up the database, check the copy, keep 7 daily + 4 weekly + 12 monthly.",
+            max_runtime_seconds=600.0,
+        )
+    )
+
+    # Bounded growth (HRD-03, docs/05 §7): every table has a policy; owners trim their own.
+    retention = Retention(
+        database,
+        clock=clock,
+        hooks={"bus": bus, "emotion": emotion_store, "scheduler": scheduler},
+        busy=lambda: user_is_talking(sessions, clock),
+    )
+    scheduler.register(
+        TaskSpec(
+            name="storage.retention",
+            handler=retention.task,
+            trigger=DailyTrigger(hour=config.memory.maintenance_hour),
+            priority=Priority.MAINTENANCE,
+            description="Remove rows past their table's retention policy, then reclaim space.",
             max_runtime_seconds=600.0,
         )
     )

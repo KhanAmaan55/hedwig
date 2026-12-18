@@ -7,6 +7,7 @@ and with it running (it also asks the API).
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import socket
@@ -45,6 +46,7 @@ def run_checks(config: Config, *, migrations: Path, today: date) -> list[Finding
         _token(config),
         *_database(config.database_path, migrations),
         _recent(config.database_path, today),
+        _retention(config.database_path, today),
         _vectors(),
         *_ollama(config),
         *_voice(config),
@@ -169,6 +171,37 @@ def _recent(path: Path, today: date) -> Finding:
             "last 7 days", "warn", detail, "hedwig trace --recent, then hedwig trace <id>"
         )
     return Finding("last 7 days", "ok", detail)
+
+
+def _retention(path: Path, today: date) -> Finding:
+    """The last nightly retention pass (HRD-03): what it removed, and how big the file is."""
+    if not path.exists():
+        return Finding("retention", "ok", "nothing yet")
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            row = connection.execute(
+                "SELECT finished_at, status, stats FROM task_run WHERE task_name = "
+                "'storage.retention' AND finished_at IS NOT NULL ORDER BY queued_at DESC LIMIT 1"
+            ).fetchone()
+        finally:
+            connection.close()
+    except sqlite3.Error:
+        return Finding("retention", "ok", "not recorded by this version yet")
+    size = f"{path.stat().st_size / 1_048_576:.0f} MB"
+    if row is None:
+        return Finding(
+            "retention", "warn", f"has not run yet; database {size}", "it runs each night"
+        )
+    finished, status, stats = row
+    day = date.fromisoformat(str(finished)[:10])
+    if status != "completed":
+        return Finding("retention", "warn", f"last run {day} {status}", "hedwig trace --recent")
+    rows = int(json.loads(stats or "{}").get("rows", 0))
+    detail = f"last run {day}, {rows:,} rows removed; database {size}"
+    if (today - day).days > 8:
+        return Finding("retention", "warn", detail, "leave HEDWIG running overnight")
+    return Finding("retention", "ok", detail)
 
 
 def _vectors() -> Finding:

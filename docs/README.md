@@ -34,7 +34,7 @@ depends on. After that, read whatever subsystem you are working on.
 | 21 | [Security, Privacy and Ethics](21-security-privacy-ethics.md) | Threat model, trust tiers, honesty invariants, export and deletion |
 | 22 | [Development Roadmap](22-roadmap.md) | Eight phases with exit criteria |
 | 23 | [Challenged Assumptions and Open Questions](23-challenged-assumptions.md) | Where the README's premises are wrong or underspecified, and the tradeoff register |
-| 24 | [Decision Records](24-decision-records.md) | ADR-0001 … ADR-0025, the decisions the rest of the docs assume |
+| 24 | [Decision Records](24-decision-records.md) | ADR-0001 … ADR-0027, the decisions the rest of the docs assume |
 | 25 | [Core Infrastructure](25-core-infrastructure.md) ✅ | What Milestone 2 built: the seven platform services, their ports, and how they start |
 | 26 | [The Turn/Memory Loop](26-turn-memory-loop.md) ✅ | What Milestone 6 built: observe → retrieve → inject → response context → store → persist |
 | 27 | [Personality, Relationship and the Prompt](27-personality-relationship-and-the-prompt.md) ✅ | What Milestone 9 built: traits and their brakes, the relationship, and the prompt the model receives |
@@ -82,6 +82,7 @@ of what exists in code. Update it as each milestone lands.
 | Live channel: idempotent sends, pushed mind state, model warm-up | **Implemented** (FND-06, EMO-02, G12, [16](16-api-structure.md) §13.1, [14](14-language-model-gateway.md) §15) | `src/hedwig/api/routes/stream.py`, `src/hedwig/brain/graph.py` |
 | Nightly checked backups, offline restore, `hedwig doctor` | **Implemented** (SEC-03, [05](05-data-model-and-database.md) §7) | `src/hedwig/core/store/backups.py`, `src/hedwig/doctor.py` |
 | Install from the wheel; the startup gate (refuse a damaged or newer database, then migrate); `hedwig --version` | **Implemented** (HRD-01, [05](05-data-model-and-database.md) §6, [30](30-hardening.md) §4) | `src/hedwig/core/store/startup.py`, `src/hedwig/migrations/`, `scripts/check_install.py` |
+| Bounded growth: a retention policy for every table, a nightly retention job, owner hooks | **Implemented** (HRD-03, [05](05-data-model-and-database.md) §7, [ADR-0027](adr/0027-every-table-declares-its-retention.md)) | `src/hedwig/core/store/retention.py` |
 | Project memory: goals with a journal; finished projects recalled when named | **Implemented** (MEM-06, [08](08-state-management.md) §13, [ADR-0025](adr/0025-projects-are-goals-with-a-journal.md)) | `src/hedwig/goals/`, Goals tab *Journal* |
 | Local documents: notes recalled with the file named, secrets skipped | **Implemented** (KNW-01, [13](13-knowledge-and-tools.md) §14) | `src/hedwig/knowledge/documents.py`, Data tab *Your documents* |
 | PDF and Word documents, cited by page or heading | **Implemented** (KNW-04, [13](13-knowledge-and-tools.md) §15) | `src/hedwig/knowledge/formats.py` |

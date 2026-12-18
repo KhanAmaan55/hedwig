@@ -274,3 +274,22 @@ def test_every_table_is_classified_for_purge(database: Database) -> None:
         "New tables must be classified in src/hedwig/privacy/tables.py (ADR-0024)"
     )
     assert set(TABLES) - actual == set(), "privacy/tables.py names a table that does not exist"
+
+
+# --- retention: every table has a policy (HRD-03, ADR-0027) ---------------------------------
+
+
+def test_every_table_has_a_retention_policy(database: Database) -> None:
+    """A table without a policy is a table that may grow for ever unnoticed (docs/05 §7)."""
+    from hedwig.core.store.retention import POLICIES
+
+    actual = {
+        str(row["name"])
+        for row in database.query(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
+        )
+    }
+    assert actual - set(POLICIES) == set(), (
+        "New tables must declare a retention policy in src/hedwig/core/store/retention.py"
+    )
+    assert set(POLICIES) - actual == set(), "retention.py names a table that does not exist"

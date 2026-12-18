@@ -621,8 +621,8 @@ backend rather than fight it for the port.
 - Electron asks `/v1/health` first and attaches; it spawns `hedwig serve` only if nothing answers.
 - The doctor reports the service.
 
-#### HRD-03 — Bounded growth: retention and weekly compaction
-**Status:** Planned (2026-12-18) · **P0** · **L** · **Depends on:** — · **Modules:** `core/store/retention.py`, `memory/`, `emotion/`, `core/bus/`, wiring, `tests/architecture`
+#### HRD-03 — Bounded growth: retention and nightly trimming
+**Status:** Done (2026-12-18) · **P0** · **L** · **Depends on:** — · **Modules:** `core/store/retention.py`, `core/bus/in_process.py`, `emotion/store.py`, `core/scheduler/scheduler.py`, `doctor.py`, wiring, `tests/architecture`, migration 0025 · [ADR-0027](adr/0027-every-table-declares-its-retention.md)
 
 As the user, I want a year of HEDWIG to stay under 1 GB without losing what matters.
 
@@ -630,6 +630,10 @@ As the user, I want a year of HEDWIG to stay under 1 GB without losing what matt
   architecture test that fails on a table without one.
 - The [05](05-data-model-and-database.md) §7 policies built; old events handled per decision D3.
 - `storage.compact` weekly, yielding between batches, sizes recorded and shown by the doctor.
+- **As built** ([30](30-hardening.md) §4): `storage.retention` runs nightly; owner hooks for the
+  bus (events, 90 days, open dead letters kept), emotion (timeline thinned, cited moods kept)
+  and the scheduler (runs, 90 days, newest and resume point kept); `llm_call` and the audits
+  kept whole. `test_retention.py` (8) and an architecture test.
 
 #### HRD-04 — One simulated year
 **Status:** Planned (2026-12-18) · **P1** · **L** · **Depends on:** HRD-03 · **Modules:** `tests/soak/`, `doctor.py`
@@ -683,7 +687,7 @@ being true.
 ## 5. Next up
 
 **Phase 8, hardening** ([30](30-hardening.md)). Build order: ~~HRD-01~~ (done 2026-12-18) →
-**HRD-03** → HRD-04 → HRD-05 → HRD-02 → HRD-07 → HRD-06 → HRD-08. Decisions D1–D4 taken
+~~HRD-03~~ (done 2026-12-18) → **HRD-04** → HRD-05 → HRD-02 → HRD-07 → HRD-06 → HRD-08. Decisions D1–D4 taken
 ([30](30-hardening.md) §6).
 
 ### Before Phase 8
@@ -1087,4 +1091,16 @@ events deleted, no packaged desktop app yet) and asked for HRD-01, which is buil
 - `hedwig version` / `--version` now print the build's schema and the database's. Running it
   here showed the developer's own `~/.hedwig` database at schema 9, fifteen behind: the next
   start backs it up and migrates it, the path the upgrade tests cover.
+
+The branch was pushed with both commits, and HRD-03 followed:
+
+- **Every table declares a retention policy** (`core/store/retention.py`, ADR-0027), checked by
+  an architecture test. Logs are pruned by the job; the bus, emotion and the scheduler trim their
+  own tables through hooks handed over at wiring time.
+- **Old events are deleted, not archived** (D3), with their delivery records; an event an open
+  dead letter holds stays. The mood timeline is thinned to real recorded states and never loses
+  one a reply cites. Each task keeps its newest run and its resume point.
+- **Found on the way:** `llm_call` stores no prompts, so docs/05's 7-day prompt rule had nothing
+  to act on, and the table must stay whole because metrics counts it; `memory_access` needed no
+  rollup, because counts already live on each memory.
 
